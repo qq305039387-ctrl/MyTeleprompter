@@ -1,0 +1,26 @@
+name: MyTeleprompter
+options:
+  bundleIdPrefix: com.myteleprompter
+  deploymentTarget:
+    iOS: "16.0"
+
+packages:
+  ZIPFoundation:
+    url: https://github.com/weichsel/ZIPFoundation.git
+    from: 0.9.19
+
+targets:
+  MyTeleprompter:
+    type: application
+    platform: iOS
+    sources:
+      - Sources
+    dependencies:
+      - package: ZIPFoundation
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_NSCameraUsageDescription: "用于前置摄像头录像"
+        INFOPLIST_KEY_NSMicrophoneUsageDescription: "用于录像收音与语音提词"
+        INFOPLIST_KEY_NSSpeechRecognitionUsageDescription: "用于本地离线语音识别滚动"
+        INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription: "用于保存录制的视频到相册"
