@@ -2,13 +2,7 @@ import SwiftUI
 import UIKit
 
 enum ActiveInlinePanel: Equatable {
-    case none
-    case faceSwap
-    case voiceChanger
-    case beauty
-    case font
-    case speed
-    case style
+    case none, beauty, faceSwap, voiceChanger, prompter, tools
 }
 
 struct TeleprompterView: View {
@@ -18,7 +12,6 @@ struct TeleprompterView: View {
     
     @State var script: ScriptItem
     @State private var isEditing = false
-    @State private var showModeMenu = false
     @State private var showLiveConfig = false
     @State private var showOCRScanner = false
     @State private var showFacePhotoPicker = false
@@ -26,11 +19,13 @@ struct TeleprompterView: View {
     @State private var isSideDockExpanded: Bool = true
     @State private var activePanel: ActiveInlinePanel = .none
     @State private var isCleanMode: Bool = false
+    @State private var prompterTab: Int = 0 // 0: 滚动, 1: 样式
     
+    // 悬浮提词框位置与高度
     @State private var boxOffset: CGSize = .zero
     @State private var dragStartOffset: CGSize = .zero
-    @State private var boxHeight: CGFloat = 225
-    @State private var resizeStartHeight: CGFloat = 225
+    @State private var boxHeight: CGFloat = 215
+    @State private var resizeStartHeight: CGFloat = 215
     
     var body: some View {
         GeometryReader { geo in
@@ -38,120 +33,86 @@ struct TeleprompterView: View {
             let isCameraVisible = (store.settings.studioMode == .video || store.settings.studioMode == .live)
             
             ZStack {
-                // 1. 背景层（Metal 实时美颜+换脸预览）
+                // 1. 底层画面
                 if isCameraVisible {
                     CameraPreview(engine: engine).ignoresSafeArea()
                 } else {
                     Color(hex: store.settings.bgColorHex).ignoresSafeArea()
                 }
                 
-                // 2. 九宫格构图线
+                // 2. 九宫格构图辅助线
                 if isCameraVisible && store.settings.showCompositionGrid {
                     CompositionGridOverlay().ignoresSafeArea().allowsHitTesting(false)
                 }
                 
-                // 3. 顶部眼神焦点提示
+                // 3. 顶部眼神焦点提示点
                 if isCameraVisible && store.settings.showEyeContactDot && !isLandscape {
                     VStack {
-                        HStack(spacing: 5) {
-                            Circle().fill(AppTheme.accent).frame(width: 6, height: 6).shadow(color: AppTheme.accent, radius: 5)
-                            Text("看镜头").font(.system(size: 9, weight: .black)).foregroundColor(AppTheme.accent)
-                        }
-                        .padding(.horizontal, 9).padding(.vertical, 3)
-                        .background(Color.black.opacity(0.6), in: Capsule())
-                        .padding(.top, 2)
+                        Circle()
+                            .fill(AppTheme.accent)
+                            .frame(width: 6, height: 6)
+                            .padding(.top, 4)
                         Spacer()
                     }.allowsHitTesting(false)
                 }
                 
-                // 4. 主工作台
+                // 4. 主界面层（极简三段式：顶栏 / 提词框 / 底栏）
                 VStack(spacing: 0) {
                     if !isCleanMode {
-                        topBar.padding(.horizontal, 14).padding(.top, 8)
+                        topNavigationBar
+                            .padding(.horizontal, 14)
+                            .padding(.top, 10)
                     } else {
                         HStack {
                             Spacer()
-                            Button(action: { withAnimation { isCleanMode = false } }) {
-                                HStack(spacing: 4) { Image(systemName: "eye.fill"); Text("恢复界面").font(.caption.bold()) }
-                                    .foregroundColor(.black).padding(.horizontal, 12).padding(.vertical, 7)
-                                    .background(AppTheme.accent, in: Capsule())
-                            }
+                            Button("退出纯净") { withAnimation { isCleanMode = false } }
+                                .font(.caption.weight(.semibold)).foregroundColor(.black)
+                                .padding(.horizontal, 12).padding(.vertical, 6)
+                                .background(Color.white.opacity(0.9), in: Capsule())
                         }.padding(.horizontal, 16).padding(.top, 10)
                     }
                     
-                    // 悬浮提词框
-                    ZStack(alignment: .bottom) {
-                        prompterTextBox(
-                            height: store.settings.studioMode == .teleprompter ? (geo.size.height - 230) : boxHeight,
-                            bgOpacity: store.settings.studioMode == .teleprompter ? 0.0 : store.settings.bgOpacity
-                        )
-                        if store.settings.studioMode != .teleprompter && !isCleanMode {
-                            HStack {
-                                Image(systemName: "arrow.up.and.down.and.arrow.left.and.right")
-                                    .font(.system(size: 14, weight: .black)).foregroundColor(AppTheme.accent)
-                                    .frame(width: 34, height: 34).background(Color.black.opacity(0.7), in: Circle())
-                                    .gesture(DragGesture()
-                                        .onChanged { val in
-                                            boxOffset = CGSize(width: dragStartOffset.width + val.translation.width, height: dragStartOffset.height + val.translation.height)
-                                        }
-                                        .onEnded { _ in dragStartOffset = boxOffset })
-                                Spacer()
-                                Image(systemName: "arrow.up.left.and.arrow.down.right")
-                                    .font(.system(size: 14, weight: .black)).foregroundColor(AppTheme.cyberCyan)
-                                    .frame(width: 34, height: 34).background(Color.black.opacity(0.7), in: Circle())
-                                    .gesture(DragGesture()
-                                        .onChanged { val in boxHeight = min(geo.size.height * 0.65, max(130, resizeStartHeight + val.translation.height)) }
-                                        .onEnded { _ in resizeStartHeight = boxHeight })
-                            }.padding(6)
-                        }
-                    }
-                    .padding(.horizontal, isSideDockExpanded && !isCleanMode ? 10 : 12)
-                    .padding(.trailing, isSideDockExpanded && !isCleanMode ? 54 : 0)
-                    .padding(.top, 8)
-                    .offset(boxOffset)
+                    // 悬浮提词框（清爽边框 + 极简隐藏式拖拽条）
+                    prompterContainer(geo: geo)
+                        .padding(.horizontal, 12)
+                        .padding(.trailing, (isSideDockExpanded && !isCleanMode && store.settings.studioMode != .teleprompter) ? 56 : 0)
+                        .padding(.top, 10)
+                        .offset(boxOffset)
                     
                     Spacer()
                     
-                    // 5. 一级内联调节抽屉
+                    // 一级参数内联抽屉（需要时才平滑弹出）
                     if activePanel != .none && !isCleanMode {
-                        inlineParameterDrawer
+                        inlineDrawer
                             .padding(.horizontal, 14)
                             .padding(.bottom, 10)
                             .transition(.move(edge: .bottom).combined(with: .opacity))
                     }
                     
-                    // 6. 底部主控胶囊
+                    // 极简统一底部控制胶囊（集成 2pt 细收音条）
                     if !isCleanMode {
-                        bottomControlDock(isLandscape: isLandscape)
-                            .padding(.bottom, isLandscape ? 8 : 18)
+                        unifiedBottomBar
+                            .padding(.horizontal, 14)
+                            .padding(.bottom, isLandscape ? 8 : 16)
                     }
                 }
                 
-                // 7. 右侧一级可收缩参数栏
+                // 5. 右侧极简 5 键一级菜单（可侧边一键收缩，点亮变色）
                 if !isCleanMode {
                     HStack {
                         Spacer()
-                        collapsibleSideDock.padding(.trailing, 8)
+                        streamlinedSideDock
+                            .padding(.trailing, 8)
                     }
                 }
                 
-                // 8. 模式下拉菜单
-                if showModeMenu {
-                    Color.black.opacity(0.3).ignoresSafeArea().onTapGesture { withAnimation { showModeMenu = false } }
-                    VStack {
-                        HStack { Spacer(); modeDropdownMenu.padding(.trailing, 16).padding(.top, 56) }
-                        Spacer()
-                    }.transition(.opacity.combined(with: .scale(scale: 0.95, anchor: .topTrailing)))
-                }
-                
-                // 9. 可视倒计时遮罩
+                // 6. 可视倒计时
                 if engine.countdownValue > 0 {
                     ZStack {
-                        Color.black.opacity(0.6).ignoresSafeArea()
+                        Color.black.opacity(0.55).ignoresSafeArea()
                         Text("\(engine.countdownValue)")
-                            .font(.system(size: 136, weight: .black, design: .monospaced))
+                            .font(.system(size: 120, weight: .bold, design: .rounded))
                             .foregroundColor(AppTheme.accent)
-                            .shadow(color: AppTheme.accent.opacity(0.6), radius: 18)
                     }
                 }
             }
@@ -185,7 +146,7 @@ struct TeleprompterView: View {
             OCRScannerView { extracted in
                 engine.scriptText = extracted; engine.resetProgress()
                 script.content = extracted; store.updateScript(script)
-                engine.statusMessage = "已通过拍照提取文字"
+                engine.statusMessage = "已导入提字内容"
             }
         }
         .sheet(isPresented: $showFacePhotoPicker) {
@@ -196,575 +157,493 @@ struct TeleprompterView: View {
         }
     }
     
-    // MARK: - 顶部栏（含实时 FPS & 控温 HUD）
-    private var topBar: some View {
+    // MARK: - 1. 极简顶部导航栏
+    private var topNavigationBar: some View {
         HStack(spacing: 8) {
             Button(action: { dismiss() }) {
-                Image(systemName: "chevron.left").font(.headline.bold()).foregroundColor(.white)
-                    .frame(width: 38, height: 38).background(.ultraThinMaterial, in: Circle())
-                    .overlay(Circle().stroke(Color.white.opacity(0.18), lineWidth: 1))
-            }
-            
-            if store.settings.studioMode == .live {
-                Button(action: { showLiveConfig = true }) {
-                    HStack(spacing: 5) {
-                        Circle().fill(engine.isLiveStreaming ? AppTheme.liveRed : AppTheme.accent).frame(width: 7, height: 7)
-                        Text(engine.isLiveStreaming
-                             ? "\(store.settings.selectedLivePlatform.rawValue) · \(formatElapsed(engine.liveElapsedSeconds)) · \(Int(engine.liveBitrateKbps))k"
-                             : "\(store.settings.selectedLivePlatform.rawValue) 推流")
-                            .font(.caption2.bold()).foregroundColor(.white)
-                    }
-                    .padding(.horizontal, 10).padding(.vertical, 7).background(.ultraThinMaterial, in: Capsule())
-                }
-            } else if store.settings.showPerformanceHUD && (store.settings.studioMode == .video) {
-                HStack(spacing: 6) {
-                    Text("\(engine.currentFPS) FPS")
-                        .font(.system(size: 10, weight: .black, design: .monospaced))
-                        .foregroundColor(AppTheme.accent)
-                    Text("·").foregroundColor(.gray)
-                    Text(engine.thermalLabel)
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundColor(engine.thermalLabel.contains("热") ? AppTheme.liveRed : AppTheme.cyberCyan)
-                }
-                .padding(.horizontal, 10).padding(.vertical, 6)
-                .background(Color.black.opacity(0.6), in: Capsule())
+                Image(systemName: "chevron.left").font(.subheadline.weight(.semibold))
+                    .foregroundColor(.white).frame(width: 36, height: 36)
+                    .background(.ultraThinMaterial, in: Circle())
             }
             
             Spacer()
             
-            Button(action: { withAnimation { isCleanMode = true; activePanel = .none } }) {
-                Image(systemName: "eye.slash").font(.subheadline.bold()).foregroundColor(.white)
-                    .frame(width: 36, height: 36).background(.ultraThinMaterial, in: Circle())
-            }
-            
-            Button(action: { withAnimation(.spring(response: 0.25)) { showModeMenu.toggle() } }) {
-                HStack(spacing: 5) {
-                    Image(systemName: store.settings.studioMode.iconName)
-                    Text(store.settings.studioMode.rawValue).font(.caption.weight(.black))
+            // 居中模式胶囊（直接点击切换，无需二级遮挡菜单）
+            HStack(spacing: 2) {
+                ForEach(StudioMode.allCases) { mode in
+                    let active = (store.settings.studioMode == mode)
+                    Button(action: { withAnimation(.easeInOut(duration: 0.2)) { store.settings.studioMode = mode } }) {
+                        Text(mode.rawValue)
+                            .font(.caption.weight(active ? .semibold : .regular))
+                            .foregroundColor(active ? .black : .white.opacity(0.75))
+                            .padding(.horizontal, 10).padding(.vertical, 6)
+                            .background(active ? Color.white : Color.clear, in: Capsule())
+                    }
                 }
-                .foregroundColor(.black).padding(.horizontal, 12).padding(.vertical, 8)
-                .background(AppTheme.accent, in: Capsule())
-                .shadow(color: AppTheme.accent.opacity(0.45), radius: 8)
+            }
+            .padding(3)
+            .background(.ultraThinMaterial, in: Capsule())
+            
+            Spacer()
+            
+            // 翻转镜头 / 纯净模式
+            if store.settings.studioMode == .video || store.settings.studioMode == .live {
+                Button(action: {
+                    engine.flipCamera()
+                    store.settings.isFrontCamera = engine.isFrontCamera
+                }) {
+                    Image(systemName: "arrow.triangle.2.circlepath.camera").font(.subheadline)
+                        .foregroundColor(.white).frame(width: 36, height: 36)
+                        .background(.ultraThinMaterial, in: Circle())
+                }
+            } else {
+                Button(action: { withAnimation { isCleanMode = true; activePanel = .none } }) {
+                    Image(systemName: "eye.slash").font(.subheadline)
+                        .foregroundColor(.white).frame(width: 36, height: 36)
+                        .background(.ultraThinMaterial, in: Circle())
+                }
             }
         }
     }
     
-    // MARK: - 右侧可收缩一级参数菜单（换脸 + 变声 + 美颜全部一级直达，点亮即变色）
-    private var collapsibleSideDock: some View {
-        HStack(spacing: 6) {
+    // MARK: - 2. 悬浮提词框（无杂乱手柄，拖动顶部细条移动、拖动底部细条缩放）
+    private func prompterContainer(geo: GeometryProxy) -> some View {
+        let isPure = (store.settings.studioMode == .teleprompter)
+        let targetHeight = isPure ? (geo.size.height - 200) : boxHeight
+        let bgOp = isPure ? 0.0 : store.settings.bgOpacity
+        
+        return VStack(spacing: 0) {
+            // 顶部极细移动拖拽指示条
+            if !isPure && !isCleanMode {
+                Capsule()
+                    .fill(Color.white.opacity(0.32))
+                    .frame(width: 36, height: 4)
+                    .padding(.top, 6).padding(.bottom, 2)
+                    .contentShape(Rectangle())
+                    .gesture(DragGesture()
+                        .onChanged { val in
+                            boxOffset = CGSize(width: dragStartOffset.width + val.translation.width, height: dragStartOffset.height + val.translation.height)
+                        }
+                        .onEnded { _ in dragStartOffset = boxOffset })
+            }
+            
+            if isEditing {
+                TextEditor(text: $engine.scriptText)
+                    .font(.system(size: 17)).scrollContentBackground(.hidden)
+                    .foregroundColor(.white).padding(.horizontal, 10)
+                    .frame(height: targetHeight)
+            } else {
+                ZStack {
+                    if store.settings.scrollMode == .voice {
+                        ScrollViewReader { proxy in
+                            ScrollView(.vertical, showsIndicators: false) {
+                                VStack(alignment: .center, spacing: 14) {
+                                    ForEach(Array(engine.scriptLines.enumerated()), id: \.offset) { idx, line in
+                                        Text(line)
+                                            .font(.system(size: store.settings.fontSize, weight: idx == engine.currentLineIndex ? .bold : .regular))
+                                            .multilineTextAlignment(.center)
+                                            .foregroundColor(
+                                                idx < engine.currentLineIndex
+                                                    ? Color.white.opacity(0.35)
+                                                    : (idx == engine.currentLineIndex ? Color(hex: store.settings.highlightColorHex) : Color(hex: store.settings.textColorHex))
+                                            )
+                                            .frame(maxWidth: .infinity).id(idx)
+                                            .onTapGesture { engine.currentLineIndex = idx }
+                                    }
+                                }.padding(.horizontal, 14).padding(.vertical, 24)
+                            }
+                            .onChange(of: engine.currentLineIndex) { newIdx in
+                                withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo(newIdx, anchor: .center) }
+                            }
+                        }
+                    } else {
+                        GeometryReader { inner in
+                            Text(engine.scriptText)
+                                .font(.system(size: store.settings.fontSize, weight: .medium))
+                                .multilineTextAlignment(.center)
+                                .foregroundColor(Color(hex: store.settings.textColorHex))
+                                .lineSpacing(10)
+                                .frame(width: inner.size.width - 24).padding(12)
+                                .offset(y: (inner.size.height * 0.3) - engine.scrollOffset)
+                        }
+                        .clipped()
+                        .gesture(DragGesture().onChanged { val in
+                            engine.scrollOffset = max(0, engine.scrollOffset - val.translation.height * 0.18)
+                        })
+                    }
+                    
+                    if store.settings.showReadingGuide {
+                        Rectangle()
+                            .fill(AppTheme.accent.opacity(0.28))
+                            .frame(height: 1)
+                            .padding(.horizontal, 12)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .frame(height: targetHeight)
+                .scaleEffect(x: store.settings.mirrorText ? -1 : 1, y: 1)
+                .onTapGesture(count: 2) { engine.toggleScrolling(settings: store.settings) }
+            }
+            
+            // 底部极细高度缩放条
+            if !isPure && !isCleanMode {
+                HStack {
+                    Spacer()
+                    Image(systemName: "equal").font(.system(size: 10)).foregroundColor(.white.opacity(0.35))
+                    Spacer()
+                }
+                .padding(.vertical, 4)
+                .contentShape(Rectangle())
+                .gesture(DragGesture()
+                    .onChanged { val in boxHeight = min(geo.size.height * 0.62, max(120, resizeStartHeight + val.translation.height)) }
+                    .onEnded { _ in resizeStartHeight = boxHeight })
+            }
+        }
+        .background(Color(hex: store.settings.bgColorHex).opacity(bgOp))
+        .cornerRadius(16)
+        .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.white.opacity(bgOp > 0 ? 0.12 : 0), lineWidth: 0.8))
+    }
+    
+    // MARK: - 3. 右侧极简 5 键一级菜单（告别杂乱，点亮即切换香槟金/纯白）
+    private var streamlinedSideDock: some View {
+        HStack(spacing: 5) {
             Button(action: {
-                withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
+                withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
                     isSideDockExpanded.toggle()
                     if !isSideDockExpanded { activePanel = .none }
                 }
             }) {
                 Image(systemName: isSideDockExpanded ? "chevron.right" : "chevron.left")
-                    .font(.system(size: 12, weight: .black))
-                    .foregroundColor(isSideDockExpanded ? .white : .black)
-                    .frame(width: 24, height: 48)
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundColor(isSideDockExpanded ? .white.opacity(0.8) : .black)
+                    .frame(width: 20, height: 42)
                     .background(isSideDockExpanded ? AnyShapeStyle(.ultraThinMaterial) : AnyShapeStyle(AppTheme.accent), in: Capsule())
-                    .overlay(Capsule().stroke(Color.white.opacity(0.2), lineWidth: 1))
             }
             
             if isSideDockExpanded {
-                ScrollView(.vertical, showsIndicators: false) {
-                    VStack(spacing: 9) {
-                        // 1. 实时换脸（点亮变电光紫）
-                        sideToolButton(
-                            icon: "face.smiling.inverse",
-                            label: "换脸",
-                            isLit: store.settings.faceSwap.isEnabled || activePanel == .faceSwap,
-                            litColor: AppTheme.neonPurple
-                        ) { togglePanel(.faceSwap) }
-                        
-                        // 2. 实时变声（点亮变电光青）
-                        sideToolButton(
-                            icon: "waveform.circle.fill",
-                            label: "变声",
-                            isLit: store.settings.voiceChanger.isActive || activePanel == .voiceChanger,
-                            litColor: AppTheme.cyberCyan
-                        ) { togglePanel(.voiceChanger) }
-                        
-                        // 3. 实时美颜（点亮变霓虹洋红）
-                        sideToolButton(
-                            icon: "sparkles",
-                            label: "美颜",
-                            isLit: store.settings.beauty.isEnabled || activePanel == .beauty,
-                            litColor: AppTheme.neonPink
-                        ) { togglePanel(.beauty) }
-                        
-                        // 4. VoiceGlide 声控（点亮变酸性绿）
-                        sideToolButton(
-                            icon: "waveform.and.person.filled",
-                            label: "声控",
-                            isLit: store.settings.scrollMode == .voice,
-                            litColor: AppTheme.accent
-                        ) {
-                            store.settings.scrollMode = (store.settings.scrollMode == .voice) ? .fixedSpeed : .voice
-                            engine.updateSpeedLive(settings: store.settings)
-                        }
-                        
-                        // 5. 语速调节
-                        sideToolButton(icon: "gauge.with.needle.fill", label: "语速", isLit: activePanel == .speed, litColor: AppTheme.cyberCyan) {
-                            togglePanel(.speed)
-                        }
-                        
-                        // 6. 字号
-                        sideToolButton(icon: "textformat.size", label: "字号", isLit: activePanel == .font, litColor: AppTheme.accent) {
-                            togglePanel(.font)
-                        }
-                        
-                        // 7. 配色
-                        sideToolButton(icon: "paintpalette.fill", label: "配色", isLit: activePanel == .style, litColor: AppTheme.cyberCyan) {
-                            togglePanel(.style)
-                        }
-                        
-                        // 8. 拍照提字 OCR
-                        sideToolButton(icon: "camera.viewfinder", label: "提字", isLit: showOCRScanner, litColor: AppTheme.cyberCyan) {
-                            showOCRScanner = true
-                        }
-                        
-                        // 9. 九宫格构图
-                        sideToolButton(icon: "grid", label: "构图", isLit: store.settings.showCompositionGrid, litColor: AppTheme.accent) {
-                            store.settings.showCompositionGrid.toggle()
-                        }
-                        
-                        // 10. 阅读引导线
-                        sideToolButton(icon: "line.3.horizontal.decrease", label: "引导", isLit: store.settings.showReadingGuide, litColor: AppTheme.accent) {
-                            store.settings.showReadingGuide.toggle()
-                        }
-                        
-                        // 11. 镜像
-                        sideToolButton(icon: "arrow.left.and.right.righttriangle.left.righttriangle.right", label: "镜像", isLit: store.settings.mirrorText, litColor: AppTheme.cyberCyan) {
-                            store.settings.mirrorText.toggle()
-                        }
-                        
-                        // 12. 翻转前后镜头
-                        sideToolButton(icon: "arrow.triangle.2.circlepath.camera.fill", label: "翻转", isLit: !engine.isFrontCamera, litColor: AppTheme.accent) {
-                            engine.flipCamera()
-                            store.settings.isFrontCamera = engine.isFrontCamera
-                        }
-                        
-                        // 13. 倒计时
-                        sideToolButton(
-                            icon: "timer",
-                            label: store.settings.countdownSeconds == 0 ? "无倒" : "\(store.settings.countdownSeconds)秒",
-                            isLit: store.settings.countdownSeconds > 0,
-                            litColor: AppTheme.accent
-                        ) {
-                            let cycle = [0, 3, 5, 10]
-                            if let idx = cycle.firstIndex(of: store.settings.countdownSeconds) {
-                                store.settings.countdownSeconds = cycle[(idx + 1) % cycle.count]
-                            } else { store.settings.countdownSeconds = 3 }
-                        }
-                        
-                        // 14. 横竖屏
-                        sideToolButton(icon: "rotate.right.fill", label: "横竖", isLit: store.settings.isOrientationLocked, litColor: AppTheme.cyberCyan) {
-                            toggleOrientation()
-                        }
+                VStack(spacing: 8) {
+                    dockButton(icon: "sparkles", title: "美颜", isLit: store.settings.beauty.isEnabled || activePanel == .beauty) {
+                        togglePanel(.beauty)
                     }
-                    .padding(.vertical, 10).padding(.horizontal, 6)
+                    dockButton(icon: "face.smiling", title: "换脸", isLit: store.settings.faceSwap.isEnabled || activePanel == .faceSwap) {
+                        togglePanel(.faceSwap)
+                    }
+                    dockButton(icon: "waveform", title: "变声", isLit: store.settings.voiceChanger.isActive || activePanel == .voiceChanger) {
+                        togglePanel(.voiceChanger)
+                    }
+                    dockButton(icon: "textformat.size", title: "提词", isLit: activePanel == .prompter || store.settings.scrollMode == .voice) {
+                        togglePanel(.prompter)
+                    }
+                    dockButton(icon: "square.grid.2x2", title: "工具", isLit: activePanel == .tools || store.settings.showCompositionGrid) {
+                        togglePanel(.tools)
+                    }
                 }
-                .frame(width: 58)
-                .frame(maxHeight: 420)
-                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 24))
-                .overlay(RoundedRectangle(cornerRadius: 24).stroke(Color.white.opacity(0.15), lineWidth: 1))
+                .padding(.vertical, 8).padding(.horizontal, 5)
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20))
+                .overlay(RoundedRectangle(cornerRadius: 20).stroke(AppTheme.border, lineWidth: 0.8))
                 .transition(.move(edge: .trailing).combined(with: .opacity))
             }
         }
     }
     
-    private func sideToolButton(icon: String, label: String, isLit: Bool, litColor: Color, action: @escaping () -> Void) -> some View {
+    private func dockButton(icon: String, title: String, isLit: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             VStack(spacing: 3) {
-                Image(systemName: icon).font(.system(size: 15, weight: .bold))
-                Text(label).font(.system(size: 9, weight: .heavy))
+                Image(systemName: icon).font(.system(size: 15, weight: .semibold))
+                Text(title).font(.system(size: 9, weight: .semibold))
             }
-            .foregroundColor(isLit ? .black : .white)
-            .frame(width: 44, height: 44)
-            .background(isLit ? litColor : Color.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 14))
-            .shadow(color: isLit ? litColor.opacity(0.55) : .clear, radius: 6)
+            .foregroundColor(isLit ? .black : .white.opacity(0.9))
+            .frame(width: 42, height: 42)
+            .background(isLit ? AppTheme.accent : Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
         }
     }
     
     private func togglePanel(_ panel: ActiveInlinePanel) {
-        withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+        withAnimation(.spring(response: 0.26, dampingFraction: 0.84)) {
             activePanel = (activePanel == panel) ? .none : panel
         }
     }
     
-    // MARK: - 一级内联实时参数抽屉
+    // MARK: - 4. 一级内联调节面板（清爽规整，零遮挡）
     @ViewBuilder
-    private var inlineParameterDrawer: some View {
-        VStack(spacing: 11) {
+    private var inlineDrawer: some View {
+        VStack(spacing: 10) {
             HStack {
-                Text(panelTitle).font(.subheadline.weight(.black)).foregroundColor(panelTitleColor)
+                Text(drawerTitle).font(.subheadline.weight(.semibold)).foregroundColor(.white)
                 Spacer()
+                if activePanel == .beauty {
+                    Button("还原原图") { store.settings.beauty.applyPreset(.original) }
+                        .font(.caption).foregroundColor(AppTheme.textSecondary).padding(.trailing, 6)
+                }
                 Button(action: { withAnimation { activePanel = .none } }) {
-                    Image(systemName: "xmark.circle.fill").font(.title3).foregroundColor(.white.opacity(0.7))
+                    Image(systemName: "xmark.circle.fill").font(.body).foregroundColor(.white.opacity(0.55))
                 }
             }
             
             switch activePanel {
-            case .faceSwap:
-                Picker("换脸模式", selection: $store.settings.faceSwap.mode) {
-                    ForEach(FaceSwapMode.allCases) { m in Text(m.rawValue).tag(m) }
-                }.pickerStyle(.segmented)
+            case .beauty:
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(BeautyPreset.allCases.filter { $0 != .custom }) { preset in
+                            let sel = (store.settings.beauty.preset == preset)
+                            Button(preset.rawValue) { store.settings.beauty.applyPreset(preset) }
+                                .font(.caption.weight(sel ? .semibold : .regular))
+                                .padding(.horizontal, 12).padding(.vertical, 6)
+                                .background(sel ? AppTheme.accent : Color.white.opacity(0.10), in: Capsule())
+                                .foregroundColor(sel ? .black : .white)
+                        }
+                    }
+                }
+                VStack(spacing: 5) {
+                    beautySlider("磨皮", $store.settings.beauty.smooth)
+                    beautySlider("亮肤", $store.settings.beauty.whiten)
+                    beautySlider("气色", $store.settings.beauty.rosy)
+                    beautySlider("立体", $store.settings.beauty.sharpen)
+                    beautySlider("瘦脸", $store.settings.beauty.slimFace)
+                    beautySlider("大眼", $store.settings.beauty.bigEyes)
+                }
                 
+            case .faceSwap:
+                Picker("模式", selection: $store.settings.faceSwap.mode) {
+                    ForEach(FaceSwapMode.allCases) { Text($0.rawValue).tag($0) }
+                }.pickerStyle(.segmented)
                 if store.settings.faceSwap.mode == .photoSwap {
                     HStack(spacing: 10) {
-                        Button(action: { showFacePhotoPicker = true }) {
-                            HStack(spacing: 6) {
-                                Image(systemName: "photo.badge.plus")
-                                Text(engine.hasLoadedFacePhoto ? "更换目标脸" : "从相册选脸").font(.caption.bold())
-                            }
-                            .foregroundColor(.black)
-                            .padding(.horizontal, 12).padding(.vertical, 7)
-                            .background(AppTheme.neonPurple, in: Capsule())
-                        }
-                        Text(engine.facePhotoStatus)
-                            .font(.caption2).foregroundColor(.white.opacity(0.8)).lineLimit(1)
+                        Button(engine.hasLoadedFacePhoto ? "更换照片" : "从相册选脸") { showFacePhotoPicker = true }
+                            .font(.caption.weight(.semibold)).foregroundColor(.black)
+                            .padding(.horizontal, 12).padding(.vertical, 6)
+                            .background(AppTheme.accent, in: Capsule())
+                        Text(engine.facePhotoStatus).font(.caption2).foregroundColor(AppTheme.textSecondary).lineLimit(1)
                         Spacer()
                     }
                     VStack(spacing: 5) {
-                        compactSlider("融合度", $store.settings.faceSwap.opacity, range: 0.3...1.0, tint: AppTheme.neonPurple, suffix: "%", scale: 100)
-                        compactSlider("大小", $store.settings.faceSwap.scaleAdjust, range: 0.8...1.4, tint: AppTheme.neonPurple, suffix: "%", scale: 100)
-                        compactSlider("上下", $store.settings.faceSwap.verticalOffset, range: -0.2...0.2, tint: AppTheme.neonPurple, suffix: "", scale: 100)
-                        compactSlider("羽化", $store.settings.faceSwap.feather, range: 0.1...0.7, tint: AppTheme.neonPurple, suffix: "%", scale: 100)
-                        compactSlider("肤色", $store.settings.faceSwap.colorMatch, range: 0.0...1.0, tint: AppTheme.neonPurple, suffix: "%", scale: 100)
+                        sliderRow("融合", $store.settings.faceSwap.opacity, range: 0.3...1.0, scale: 100, suffix: "%")
+                        sliderRow("大小", $store.settings.faceSwap.scaleAdjust, range: 0.8...1.4, scale: 100, suffix: "%")
+                        sliderRow("羽化", $store.settings.faceSwap.feather, range: 0.1...0.7, scale: 100, suffix: "%")
+                        sliderRow("肤色", $store.settings.faceSwap.colorMatch, range: 0.0...1.0, scale: 100, suffix: "%")
                     }
                 } else if store.settings.faceSwap.mode == .faceBlur || store.settings.faceSwap.mode == .mosaic {
-                    compactSlider("遮挡强度", $store.settings.faceSwap.maskIntensity, range: 0.2...1.0, tint: AppTheme.neonPurple, suffix: "%", scale: 100)
+                    sliderRow("强度", $store.settings.faceSwap.maskIntensity, range: 0.2...1.0, scale: 100, suffix: "%")
                 }
                 
             case .voiceChanger:
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
                         ForEach(VoicePreset.allCases.filter { $0 != .custom }) { preset in
-                            let selected = (store.settings.voiceChanger.preset == preset && (preset == .original ? !store.settings.voiceChanger.isEnabled : store.settings.voiceChanger.isEnabled))
-                            Button(action: { store.settings.voiceChanger.applyPreset(preset) }) {
-                                Text(preset.rawValue).font(.caption.bold())
-                                    .padding(.horizontal, 12).padding(.vertical, 6)
-                                    .background(selected ? AppTheme.cyberCyan : Color.white.opacity(0.12), in: Capsule())
-                                    .foregroundColor(selected ? .black : .white)
-                            }
+                            let sel = (store.settings.voiceChanger.preset == preset && (preset == .original ? !store.settings.voiceChanger.isEnabled : store.settings.voiceChanger.isEnabled))
+                            Button(preset.rawValue) { store.settings.voiceChanger.applyPreset(preset) }
+                                .font(.caption.weight(sel ? .semibold : .regular))
+                                .padding(.horizontal, 12).padding(.vertical, 6)
+                                .background(sel ? AppTheme.accent : Color.white.opacity(0.10), in: Capsule())
+                                .foregroundColor(sel ? .black : .white)
                         }
                     }
                 }
                 VStack(spacing: 5) {
-                    voiceSlider("音调", $store.settings.voiceChanger.pitchSemitones, range: -12...12, suffix: "半音")
+                    voiceSlider("音调", $store.settings.voiceChanger.pitchSemitones, range: -12...12, suffix: "音")
                     voiceSlider("低音", $store.settings.voiceChanger.bassBoost, range: -12...12, suffix: "dB")
-                    voiceSlider("混响", $store.settings.voiceChanger.reverbMix, range: 0...1, suffix: "%", scale: 100)
-                    voiceSlider("电音", $store.settings.voiceChanger.distortionMix, range: 0...1, suffix: "%", scale: 100)
+                    voiceSlider("混响", $store.settings.voiceChanger.reverbMix, range: 0...1, scale: 100, suffix: "%")
                 }
-                HStack {
-                    Toggle(isOn: $store.settings.voiceChanger.monitorEarback) {
-                        Text("耳返监听（请佩戴耳机防啸叫）").font(.caption2.bold()).foregroundColor(.white.opacity(0.85))
-                    }.tint(AppTheme.cyberCyan)
+                Toggle("耳返监听（戴耳机防啸叫）", isOn: $store.settings.voiceChanger.monitorEarback)
+                    .font(.caption).foregroundColor(.white.opacity(0.85)).tint(AppTheme.accent)
+                
+            case .prompter:
+                Picker("分类", selection: $prompterTab) {
+                    Text("滚动与语速").tag(0); Text("字号与配色").tag(1)
+                }.pickerStyle(.segmented)
+                if prompterTab == 0 {
+                    Picker("驱动", selection: $store.settings.scrollMode) {
+                        ForEach(ScrollMode.allCases) { Text($0.rawValue).tag($0) }
+                    }.pickerStyle(.segmented)
+                    .onChange(of: store.settings.scrollMode) { _ in engine.updateSpeedLive(settings: store.settings) }
+                    if store.settings.scrollMode == .fixedSpeed {
+                        sliderRow("速度", $store.settings.fixedSpeed, range: 15...150, scale: 1, suffix: "")
+                            .onChange(of: store.settings.fixedSpeed) { _ in engine.updateSpeedLive(settings: store.settings) }
+                    } else if store.settings.scrollMode == .wpm {
+                        sliderRow("语速", $store.settings.wordsPerMinute, range: 80...360, scale: 1, suffix: "字")
+                            .onChange(of: store.settings.wordsPerMinute) { _ in engine.updateSpeedLive(settings: store.settings) }
+                    } else {
+                        Text("已启用连续字词 + 拼音防误跳声控引擎").font(.caption2).foregroundColor(AppTheme.textSecondary)
+                    }
+                } else {
+                    sliderRow("字号", $store.settings.fontSize, range: 16...50, scale: 1, suffix: "pt")
+                    sliderRow("底透", $store.settings.bgOpacity, range: 0...1, scale: 100, suffix: "%")
+                    HStack(spacing: 12) {
+                        Text("字色").font(.caption).foregroundColor(AppTheme.textSecondary)
+                        ForEach(ColorPreset.textPresets) { p in
+                            Circle().fill(p.color).frame(width: 22, height: 22)
+                                .overlay(Circle().stroke(store.settings.textColorHex == p.hex ? AppTheme.accent : Color.gray, lineWidth: store.settings.textColorHex == p.hex ? 2.5 : 0.8))
+                                .onTapGesture { store.settings.textColorHex = p.hex }
+                        }
+                        Spacer()
+                    }
                 }
                 
-            case .beauty:
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(BeautyPreset.allCases.filter { $0 != .custom }) { preset in
-                            let selected = (store.settings.beauty.preset == preset)
-                            Button(action: { store.settings.beauty.applyPreset(preset) }) {
-                                Text(preset.rawValue).font(.caption.bold())
-                                    .padding(.horizontal, 12).padding(.vertical, 6)
-                                    .background(selected ? AppTheme.neonPink : Color.white.opacity(0.12), in: Capsule())
-                                    .foregroundColor(.white)
-                            }
+            case .tools:
+                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                    toolChip("拍照提字", icon: "camera.viewfinder", lit: false) { activePanel = .none; showOCRScanner = true }
+                    toolChip("构图网格", icon: "grid", lit: store.settings.showCompositionGrid) { store.settings.showCompositionGrid.toggle() }
+                    toolChip("引导线", icon: "minus", lit: store.settings.showReadingGuide) { store.settings.showReadingGuide.toggle() }
+                    toolChip("文字镜像", icon: "arrow.left.and.right", lit: store.settings.mirrorText) { store.settings.mirrorText.toggle() }
+                    toolChip(store.settings.countdownSeconds == 0 ? "无倒计时" : "倒计 \(store.settings.countdownSeconds)s", icon: "timer", lit: store.settings.countdownSeconds > 0) {
+                        let cycle = [0, 3, 5, 10]
+                        store.settings.countdownSeconds = cycle[((cycle.firstIndex(of: store.settings.countdownSeconds) ?? 0) + 1) % cycle.count]
+                    }
+                    toolChip("横竖切换", icon: "rotate.right", lit: false) { toggleOrientation() }
+                    toolChip("纯净画面", icon: "eye.slash", lit: false) { withAnimation { isCleanMode = true; activePanel = .none } }
+                    if store.settings.studioMode == .live {
+                        toolChip("\(store.settings.selectedLivePlatform.rawValue)设置", icon: "antenna.radiowaves.left.and.right", lit: true) {
+                            activePanel = .none; showLiveConfig = true
                         }
                     }
-                }
-                VStack(spacing: 5) {
-                    beautySlider("磨皮", $store.settings.beauty.smooth)
-                    beautySlider("美白", $store.settings.beauty.whiten)
-                    beautySlider("红润", $store.settings.beauty.rosy)
-                    beautySlider("瘦脸", $store.settings.beauty.slimFace)
-                    beautySlider("大眼", $store.settings.beauty.bigEyes)
-                }
-                
-            case .font:
-                HStack {
-                    Text("字号 \(Int(store.settings.fontSize))pt").font(.caption.bold()).foregroundColor(.white).frame(width: 66, alignment: .leading)
-                    Slider(value: $store.settings.fontSize, in: 16...54, step: 1).tint(AppTheme.accent)
-                }
-                
-            case .speed:
-                Picker("滚动模式", selection: $store.settings.scrollMode) {
-                    ForEach(ScrollMode.allCases) { m in Text(m.rawValue).tag(m) }
-                }.pickerStyle(.segmented)
-                .onChange(of: store.settings.scrollMode) { _ in engine.updateSpeedLive(settings: store.settings) }
-                
-                if store.settings.scrollMode == .fixedSpeed {
-                    HStack {
-                        Text("速度 \(Int(store.settings.fixedSpeed))").font(.caption.bold()).foregroundColor(.white).frame(width: 64, alignment: .leading)
-                        Slider(value: $store.settings.fixedSpeed, in: 15...150, step: 5) { _ in engine.updateSpeedLive(settings: store.settings) }
-                            .tint(AppTheme.cyberCyan)
-                    }
-                } else if store.settings.scrollMode == .wpm {
-                    HStack {
-                        Text("\(Int(store.settings.wordsPerMinute))字/分").font(.caption.bold()).foregroundColor(.white).frame(width: 64, alignment: .leading)
-                        Slider(value: $store.settings.wordsPerMinute, in: 80...360, step: 10) { _ in engine.updateSpeedLive(settings: store.settings) }
-                            .tint(AppTheme.cyberCyan)
-                    }
-                }
-                
-            case .style:
-                HStack {
-                    Text("字色").font(.caption.bold()).foregroundColor(.gray).frame(width: 36, alignment: .leading)
-                    ForEach(ColorPreset.textPresets) { p in
-                        Circle().fill(p.color).frame(width: 24, height: 24)
-                            .overlay(Circle().stroke(store.settings.textColorHex == p.hex ? AppTheme.accent : Color.gray, lineWidth: store.settings.textColorHex == p.hex ? 2.5 : 1))
-                            .onTapGesture { store.settings.textColorHex = p.hex }
-                    }
-                    Spacer()
-                }
-                HStack {
-                    Text("底色").font(.caption.bold()).foregroundColor(.gray).frame(width: 36, alignment: .leading)
-                    ForEach(ColorPreset.bgPresets) { p in
-                        Circle().fill(p.color).frame(width: 24, height: 24)
-                            .overlay(Circle().stroke(store.settings.bgColorHex == p.hex ? AppTheme.cyberCyan : Color.gray, lineWidth: store.settings.bgColorHex == p.hex ? 2.5 : 1))
-                            .onTapGesture { store.settings.bgColorHex = p.hex }
-                    }
-                    Spacer()
-                }
-                HStack {
-                    Text("透明 \(Int(store.settings.bgOpacity * 100))%").font(.caption.bold()).foregroundColor(.white).frame(width: 66, alignment: .leading)
-                    Slider(value: $store.settings.bgOpacity, in: 0.0...1.0, step: 0.05).tint(AppTheme.cyberCyan)
                 }
                 
             case .none: EmptyView()
             }
         }
         .padding(14)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 22))
-        .overlay(RoundedRectangle(cornerRadius: 22).stroke(Color.white.opacity(0.18), lineWidth: 1))
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20))
+        .overlay(RoundedRectangle(cornerRadius: 20).stroke(AppTheme.border, lineWidth: 0.8))
     }
     
-    private var panelTitle: String {
+    // MARK: - 5. 极简统一底部控制栏
+    private var unifiedBottomBar: some View {
+        VStack(spacing: 6) {
+            // 细微状态提示（仅在非就绪或直播/性能HUD时显示）
+            if engine.isLiveStreaming {
+                Text("\(store.settings.selectedLivePlatform.rawValue) 直播中 · \(formatElapsed(engine.liveElapsedSeconds)) · \(Int(engine.liveBitrateKbps)) kbps")
+                    .font(.caption2.monospacedDigit()).foregroundColor(.white)
+                    .padding(.horizontal, 10).padding(.vertical, 3)
+                    .background(AppTheme.liveRed.opacity(0.85), in: Capsule())
+            } else if store.settings.showPerformanceHUD && store.settings.studioMode == .video {
+                Text("\(engine.currentFPS) FPS · \(engine.thermalLabel)")
+                    .font(.caption2.monospacedDigit()).foregroundColor(.white.opacity(0.85))
+                    .padding(.horizontal, 10).padding(.vertical, 3)
+                    .background(Color.black.opacity(0.5), in: Capsule())
+            }
+            
+            VStack(spacing: 0) {
+                // 2pt 极细收音电平线（自然融入胶囊顶部，不占多余空间）
+                GeometryReader { g in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Color.white.opacity(0.10))
+                        Capsule().fill(AppTheme.micGreen)
+                            .frame(width: max(4, g.size.width * CGFloat(engine.micLevel)))
+                            .animation(.linear(duration: 0.08), value: engine.micLevel)
+                    }
+                }
+                .frame(height: 2.5)
+                .padding(.horizontal, 22).padding(.top, 5)
+                
+                HStack(spacing: 12) {
+                    // 播放/暂停字幕
+                    Button(action: { engine.toggleScrolling(settings: store.settings) }) {
+                        Image(systemName: engine.isScrolling ? "pause.fill" : "play.fill")
+                            .font(.subheadline)
+                            .foregroundColor(engine.isScrolling ? .black : .white)
+                            .frame(width: 40, height: 40)
+                            .background(engine.isScrolling ? AppTheme.accent : Color.white.opacity(0.10), in: Circle())
+                    }
+                    
+                    // 实时改稿
+                    Button(action: {
+                        isEditing.toggle()
+                        if !isEditing { script.content = engine.scriptText; store.updateScript(script) }
+                    }) {
+                        Image(systemName: isEditing ? "checkmark" : "square.and.pencil")
+                            .font(.subheadline)
+                            .foregroundColor(isEditing ? .black : .white)
+                            .frame(width: 40, height: 40)
+                            .background(isEditing ? Color.white : Color.white.opacity(0.10), in: Circle())
+                    }
+                    
+                    // 核心大按钮（录制 / 上线 / 录音 / 开始）
+                    Button(action: { engine.triggerPrimaryAction(settings: store.settings) }) {
+                        Text(primaryActionTitle)
+                            .font(.subheadline.weight(.bold))
+                            .foregroundColor(isPrimaryActive ? .white : .black)
+                            .frame(maxWidth: .infinity).frame(height: 44)
+                            .background(isPrimaryActive ? AppTheme.liveRed : AppTheme.accent, in: Capsule())
+                    }
+                    
+                    // 回到开头
+                    Button(action: { engine.resetProgress() }) {
+                        Image(systemName: "backward.end.fill")
+                            .font(.subheadline).foregroundColor(.white)
+                            .frame(width: 40, height: 40)
+                            .background(Color.white.opacity(0.10), in: Circle())
+                    }
+                }
+                .padding(.horizontal, 10).padding(.vertical, 8)
+            }
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 28))
+            .overlay(RoundedRectangle(cornerRadius: 28).stroke(AppTheme.border, lineWidth: 0.8))
+        }
+    }
+    
+    // MARK: - 辅助组件
+    private var drawerTitle: String {
         switch activePanel {
-        case .faceSwap: return "🎭 实时换脸与隐私遮挡"
-        case .voiceChanger: return "🎙️ 零延迟实时变声器"
-        case .beauty: return "✨ 实时美颜调节"
-        case .font: return "🔠 字体大小调节"
-        case .speed: return "⚡ 语速与滚动驱动"
-        case .style: return "🎨 字体与背景配色"
+        case .beauty: return "自然质感美颜"
+        case .faceSwap: return "实时换脸与隐私"
+        case .voiceChanger: return "实时变声器"
+        case .prompter: return "提词与滚动参数"
+        case .tools: return "拍摄辅助工具"
         case .none: return ""
         }
     }
     
-    private var panelTitleColor: Color {
-        switch activePanel {
-        case .faceSwap: return AppTheme.neonPurple
-        case .voiceChanger: return AppTheme.cyberCyan
-        case .beauty: return AppTheme.neonPink
-        default: return AppTheme.accent
+    private func toolChip(_ title: String, icon: String, lit: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: icon).font(.caption)
+                Text(title).font(.caption2.weight(.medium)).lineLimit(1)
+            }
+            .foregroundColor(lit ? .black : .white)
+            .frame(maxWidth: .infinity).padding(.vertical, 9)
+            .background(lit ? AppTheme.accent : Color.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 11))
         }
     }
     
-    private func compactSlider(_ name: String, _ binding: Binding<Double>, range: ClosedRange<Double>, tint: Color, suffix: String, scale: Double = 1) -> some View {
+    private func sliderRow(_ name: String, _ binding: Binding<Double>, range: ClosedRange<Double>, scale: Double, suffix: String) -> some View {
         HStack(spacing: 8) {
-            Text(name).font(.caption.bold()).foregroundColor(.white).frame(width: 48, alignment: .leading)
-            Slider(value: binding, in: range).tint(tint)
-            Text("\(Int(binding.wrappedValue * scale))\(suffix)")
-                .font(.caption2.monospacedDigit()).foregroundColor(.gray).frame(width: 38, alignment: .trailing)
-        }
-    }
-    
-    private func voiceSlider(_ name: String, _ binding: Binding<Double>, range: ClosedRange<Double>, suffix: String, scale: Double = 1) -> some View {
-        HStack(spacing: 8) {
-            Text(name).font(.caption.bold()).foregroundColor(.white).frame(width: 36, alignment: .leading)
-            Slider(value: Binding(
-                get: { binding.wrappedValue },
-                set: { binding.wrappedValue = $0; store.settings.voiceChanger.isEnabled = true; store.settings.voiceChanger.preset = .custom }
-            ), in: range).tint(AppTheme.cyberCyan)
-            Text("\(Int(binding.wrappedValue * scale))\(suffix)")
-                .font(.caption2.monospacedDigit()).foregroundColor(.gray).frame(width: 46, alignment: .trailing)
+            Text(name).font(.caption).foregroundColor(.white.opacity(0.85)).frame(width: 34, alignment: .leading)
+            Slider(value: binding, in: range).tint(AppTheme.accent)
+            Text("\(Int(binding.wrappedValue * scale))\(suffix)").font(.caption2.monospacedDigit()).foregroundColor(AppTheme.textSecondary).frame(width: 38, alignment: .trailing)
         }
     }
     
     private func beautySlider(_ name: String, _ binding: Binding<Double>) -> some View {
-        HStack(spacing: 10) {
-            Text(name).font(.caption.bold()).foregroundColor(.white).frame(width: 32, alignment: .leading)
-            Slider(value: Binding(
-                get: { binding.wrappedValue },
-                set: { binding.wrappedValue = $0; store.settings.beauty.preset = .custom }
-            ), in: 0...1).tint(AppTheme.neonPink)
-            Text("\(Int(binding.wrappedValue * 100))").font(.caption2.monospacedDigit()).foregroundColor(.gray).frame(width: 26, alignment: .trailing)
+        HStack(spacing: 8) {
+            Text(name).font(.caption).foregroundColor(.white.opacity(0.85)).frame(width: 34, alignment: .leading)
+            Slider(value: Binding(get: { binding.wrappedValue }, set: { binding.wrappedValue = $0; store.settings.beauty.preset = .custom }), in: 0...1).tint(AppTheme.accent)
+            Text("\(Int(binding.wrappedValue * 100))").font(.caption2.monospacedDigit()).foregroundColor(AppTheme.textSecondary).frame(width: 28, alignment: .trailing)
         }
     }
     
-    // MARK: - 底部主控胶囊
-    private func bottomControlDock(isLandscape: Bool) -> some View {
-        VStack(spacing: 10) {
-            HStack(spacing: 10) {
-                Button(action: { engine.toggleScrolling(settings: store.settings) }) {
-                    Image(systemName: engine.isScrolling ? "pause.fill" : "play.fill")
-                        .font(.headline).foregroundColor(engine.isScrolling ? .black : .white)
-                        .frame(width: 40, height: 40)
-                        .background(engine.isScrolling ? AppTheme.accent : Color.black.opacity(0.65), in: Circle())
-                }
-                
-                VStack(spacing: 4) {
-                    Text(engine.statusMessage == "就绪"
-                         ? (store.settings.voiceChanger.isActive ? "变声已开启: \(store.settings.voiceChanger.preset.rawValue)" : "iPhone 麦克风收音")
-                         : engine.statusMessage)
-                        .font(.caption2.bold()).foregroundColor(.white).lineLimit(1)
-                    GeometryReader { barGeo in
-                        ZStack(alignment: .leading) {
-                            Capsule().fill(Color.white.opacity(0.22))
-                            Capsule()
-                                .fill(store.settings.voiceChanger.isActive ? AppTheme.cyberCyan : AppTheme.micGreen)
-                                .frame(width: max(8, barGeo.size.width * CGFloat(engine.micLevel)))
-                                .animation(.linear(duration: 0.08), value: engine.micLevel)
-                        }
-                    }.frame(height: 5)
-                }.frame(maxWidth: .infinity)
-                
-                Button(action: { engine.resetProgress() }) {
-                    Image(systemName: "backward.end.fill").font(.subheadline).foregroundColor(.white)
-                        .frame(width: 40, height: 40).background(Color.black.opacity(0.65), in: Circle())
-                }
-            }.padding(.horizontal, 16)
-            
-            HStack(spacing: 10) {
-                Button(action: {
-                    isEditing.toggle()
-                    if !isEditing { script.content = engine.scriptText; store.updateScript(script) }
-                }) {
-                    HStack(spacing: 5) {
-                        Image(systemName: isEditing ? "checkmark" : "square.and.pencil")
-                        Text(isEditing ? "保存" : "改稿").font(.caption.bold())
-                    }
-                    .foregroundColor(isEditing ? .black : .white)
-                    .padding(.horizontal, 14).frame(height: 46)
-                    .background(isEditing ? AppTheme.accent : Color.white.opacity(0.14), in: Capsule())
-                }
-                
-                Button(action: { engine.triggerPrimaryAction(settings: store.settings) }) {
-                    Text(primaryActionTitle)
-                        .font(.headline.weight(.black))
-                        .foregroundColor(isPrimaryActive ? .white : .black)
-                        .frame(maxWidth: .infinity).frame(height: 46)
-                        .background(isPrimaryActive ? AnyShapeStyle(AppTheme.liveRed) : AnyShapeStyle(AppTheme.heroGradient), in: Capsule())
-                        .shadow(color: (isPrimaryActive ? AppTheme.liveRed : AppTheme.accent).opacity(0.45), radius: 10)
-                }
-            }
-            .padding(7)
-            .background(Color.black.opacity(0.82), in: Capsule())
-            .overlay(Capsule().stroke(Color.white.opacity(0.15), lineWidth: 1))
-            .padding(.horizontal, 16)
+    private func voiceSlider(_ name: String, _ binding: Binding<Double>, range: ClosedRange<Double>, scale: Double = 1, suffix: String) -> some View {
+        HStack(spacing: 8) {
+            Text(name).font(.caption).foregroundColor(.white.opacity(0.85)).frame(width: 34, alignment: .leading)
+            Slider(value: Binding(get: { binding.wrappedValue }, set: { binding.wrappedValue = $0; store.settings.voiceChanger.isEnabled = true; store.settings.voiceChanger.preset = .custom }), in: range).tint(AppTheme.accent)
+            Text("\(Int(binding.wrappedValue * scale))\(suffix)").font(.caption2.monospacedDigit()).foregroundColor(AppTheme.textSecondary).frame(width: 38, alignment: .trailing)
         }
-    }
-    
-    // MARK: - 提词文本区
-    @ViewBuilder
-    private func prompterTextBox(height: CGFloat, bgOpacity: Double) -> some View {
-        if isEditing {
-            TextEditor(text: $engine.scriptText)
-                .font(.system(size: 18)).scrollContentBackground(.hidden)
-                .background(Color.black.opacity(0.85)).foregroundColor(.white)
-                .cornerRadius(18).frame(height: height)
-        } else {
-            ZStack {
-                if store.settings.scrollMode == .voice {
-                    ScrollViewReader { proxy in
-                        ScrollView(.vertical, showsIndicators: false) {
-                            VStack(alignment: .center, spacing: 14) {
-                                ForEach(Array(engine.scriptLines.enumerated()), id: \.offset) { index, line in
-                                    Text(line)
-                                        .font(.system(size: store.settings.fontSize, weight: index == engine.currentLineIndex ? .heavy : .medium))
-                                        .multilineTextAlignment(.center)
-                                        .foregroundColor(
-                                            index < engine.currentLineIndex
-                                                ? Color.white.opacity(0.38)
-                                                : (index == engine.currentLineIndex ? Color(hex: store.settings.highlightColorHex) : Color(hex: store.settings.textColorHex))
-                                        )
-                                        .frame(maxWidth: .infinity).id(index)
-                                        .onTapGesture { engine.currentLineIndex = index }
-                                }
-                            }.padding(.horizontal, 14).padding(.vertical, 28)
-                        }
-                        .onChange(of: engine.currentLineIndex) { newIdx in
-                            withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo(newIdx, anchor: .center) }
-                        }
-                    }
-                } else {
-                    GeometryReader { inner in
-                        Text(engine.scriptText)
-                            .font(.system(size: store.settings.fontSize, weight: .bold))
-                            .multilineTextAlignment(.center)
-                            .foregroundColor(Color(hex: store.settings.textColorHex))
-                            .lineSpacing(10)
-                            .frame(width: inner.size.width - 24).padding(12)
-                            .offset(y: (inner.size.height * 0.3) - engine.scrollOffset)
-                    }
-                    .clipped()
-                    .gesture(DragGesture().onChanged { val in
-                        engine.scrollOffset = max(0, engine.scrollOffset - val.translation.height * 0.18)
-                    })
-                }
-                
-                if store.settings.showReadingGuide {
-                    HStack {
-                        Image(systemName: "arrowtriangle.right.fill").font(.caption2).foregroundColor(AppTheme.accent)
-                        Rectangle().fill(AppTheme.accent.opacity(0.35)).frame(height: 1.5)
-                        Image(systemName: "arrowtriangle.left.fill").font(.caption2).foregroundColor(AppTheme.accent)
-                    }.padding(.horizontal, 4).allowsHitTesting(false)
-                }
-            }
-            .frame(height: height)
-            .background(Color(hex: store.settings.bgColorHex).opacity(bgOpacity))
-            .cornerRadius(18)
-            .overlay(RoundedRectangle(cornerRadius: 18).stroke(Color.white.opacity(bgOpacity > 0 ? 0.14 : 0), lineWidth: 1))
-            .scaleEffect(x: store.settings.mirrorText ? -1 : 1, y: 1)
-            .onTapGesture(count: 2) { engine.toggleScrolling(settings: store.settings) }
-        }
-    }
-    
-    private var modeDropdownMenu: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            ForEach(StudioMode.allCases) { mode in
-                let isSelected = (store.settings.studioMode == mode)
-                Button(action: { store.settings.studioMode = mode; withAnimation { showModeMenu = false } }) {
-                    HStack(spacing: 12) {
-                        Image(systemName: mode.iconName).frame(width: 24).foregroundColor(isSelected ? .black : AppTheme.accent)
-                        Text(mode.rawValue).font(.body.bold()).foregroundColor(isSelected ? .black : .white)
-                        Spacer()
-                        if isSelected { Image(systemName: "checkmark").font(.caption.bold()).foregroundColor(.black) }
-                    }
-                    .padding(.horizontal, 14).padding(.vertical, 11)
-                    .background(isSelected ? AppTheme.accent : Color.clear, in: RoundedRectangle(cornerRadius: 14))
-                }
-            }
-        }
-        .frame(width: 200).padding(8)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 22))
-        .overlay(RoundedRectangle(cornerRadius: 22).stroke(Color.white.opacity(0.18), lineWidth: 1))
-        .shadow(color: .black.opacity(0.55), radius: 16, y: 8)
     }
     
     private var isPrimaryActive: Bool { engine.isRecording || engine.isLiveStreaming || engine.liveState == .connecting }
-    
     private var primaryActionTitle: String {
         switch store.settings.studioMode {
-        case .live: return isPrimaryActive ? "结束直播" : "立即上线"
-        case .video: return isPrimaryActive ? "停止录制" : "开始录制"
-        case .audio: return isPrimaryActive ? "停止录音" : "开始录音"
-        case .teleprompter: return engine.isScrolling ? "暂停滚动" : "开始提词"
+        case .live: return isPrimaryActive ? "结束直播" : "上线"
+        case .video: return isPrimaryActive ? "停止" : "录制"
+        case .audio: return isPrimaryActive ? "停止" : "录音"
+        case .teleprompter: return engine.isScrolling ? "暂停" : "开始"
         }
     }
-    
     private func formatElapsed(_ sec: Int) -> String { String(format: "%02d:%02d", sec / 60, sec % 60) }
-    
     private func toggleOrientation() {
-        guard let windowScene = UIApplication.shared.connectedScenes.first as? UIWindowScene else { return }
-        let currentlyLandscape = windowScene.interfaceOrientation.isLandscape
-        let targetMask: UIInterfaceOrientationMask = currentlyLandscape ? .portrait : .landscapeRight
-        AppDelegate.orientationLock = targetMask
-        windowScene.requestGeometryUpdate(.iOS(interfaceOrientations: targetMask)) { _ in }
+        guard let ws = UIApplication.shared.connectedScenes.first as? UIWindowScene else { return }
+        let mask: UIInterfaceOrientationMask = ws.interfaceOrientation.isLandscape ? .portrait : .landscapeRight
+        AppDelegate.orientationLock = mask
+        ws.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { _ in }
         if !store.settings.isOrientationLocked {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { AppDelegate.orientationLock = .allButUpsideDown }
         }
@@ -775,12 +654,12 @@ struct CompositionGridOverlay: View {
     var body: some View {
         GeometryReader { geo in
             let w = geo.size.width; let h = geo.size.height
-            Path { path in
-                path.move(to: CGPoint(x: w / 3, y: 0)); path.addLine(to: CGPoint(x: w / 3, y: h))
-                path.move(to: CGPoint(x: 2 * w / 3, y: 0)); path.addLine(to: CGPoint(x: 2 * w / 3, y: h))
-                path.move(to: CGPoint(x: 0, y: h / 3)); path.addLine(to: CGPoint(x: w, y: h / 3))
-                path.move(to: CGPoint(x: 0, y: 2 * h / 3)); path.addLine(to: CGPoint(x: w, y: 2 * h / 3))
-            }.stroke(Color.white.opacity(0.32), lineWidth: 0.8)
+            Path { p in
+                p.move(to: CGPoint(x: w / 3, y: 0)); p.addLine(to: CGPoint(x: w / 3, y: h))
+                p.move(to: CGPoint(x: 2 * w / 3, y: 0)); p.addLine(to: CGPoint(x: 2 * w / 3, y: h))
+                p.move(to: CGPoint(x: 0, y: h / 3)); p.addLine(to: CGPoint(x: w, y: h / 3))
+                p.move(to: CGPoint(x: 0, y: 2 * h / 3)); p.addLine(to: CGPoint(x: w, y: 2 * h / 3))
+            }.stroke(Color.white.opacity(0.28), lineWidth: 0.7)
         }
     }
 }

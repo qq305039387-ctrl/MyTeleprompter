@@ -1,89 +1,62 @@
 import SwiftUI
 import Combine
 
-// MARK: - 前卫大胆视觉主题
+// MARK: - 极简影棚暗黑美学（克制高级：深炭黑 + 香槟琥珀金 + 纯白点亮 + 录制红）
 enum AppTheme {
-    static let bg = Color(hex: "#07070A")
-    static let cardBg = Color(hex: "#13131A")
-    static let elevatedBg = Color(hex: "#1E1E28")
-    static let accent = Color(hex: "#CCFF00")       // 酸性荧光绿
-    static let cyberCyan = Color(hex: "#00F0FF")    // 电光青
-    static let neonPink = Color(hex: "#FF2A85")     // 霓虹洋红（美颜）
-    static let neonPurple = Color(hex: "#BF5AF2")   // 赛博电光紫（换脸）
-    static let accentSoft = Color(hex: "#CCFF00").opacity(0.16)
-    static let border = Color.white.opacity(0.10)
-    static let liveRed = Color(hex: "#FF2A5F")
-    static let micGreen = Color(hex: "#00FF88")
-    
-    static var heroGradient: LinearGradient {
-        LinearGradient(
-            colors: [Color(hex: "#CCFF00"), Color(hex: "#00F0FF")],
-            startPoint: .topLeading,
-            endPoint: .bottomTrailing
-        )
-    }
+    static let bg = Color(hex: "#0A0A0C")
+    static let cardBg = Color(hex: "#151519")
+    static let elevatedBg = Color(hex: "#202026")
+    static let accent = Color(hex: "#F5A623")       // 香槟琥珀金（唯一主强调色）
+    static let accentSoft = Color(hex: "#F5A623").opacity(0.15)
+    static let border = Color.white.opacity(0.09)
+    static let liveRed = Color(hex: "#FF3B30")      // 仅用于录制 / 直播状态
+    static let micGreen = Color(hex: "#32D74B")     // 仅用于收音电平
+    static let textSecondary = Color.white.opacity(0.58)
 }
 
-// MARK: - 性能档位（针对 iPhone 15 Pro Max / 12 Pro 自适应控温）
+// MARK: - 性能档位
 enum PerformanceTier: String, Codable, CaseIterable, Identifiable {
-    case eco720p30 = "省电 720P·30帧"
-    case balanced1080p30 = "均衡 1080P·30帧"
-    case pro1080p60 = "丝滑 1080P·60帧"
+    case eco720p30 = "720P·30"
+    case balanced1080p30 = "1080P·30"
+    case pro1080p60 = "1080P·60"
     
     var id: String { rawValue }
     
-    var width: Int {
-        switch self {
-        case .eco720p30: return 720
-        case .balanced1080p30, .pro1080p60: return 1080
-        }
-    }
-    
-    var height: Int {
-        switch self {
-        case .eco720p30: return 1280
-        case .balanced1080p30, .pro1080p60: return 1920
-        }
-    }
-    
-    var targetFPS: Int32 {
-        switch self {
-        case .eco720p30, .balanced1080p30: return 30
-        case .pro1080p60: return 60
-        }
-    }
+    var width: Int { self == .eco720p30 ? 720 : 1080 }
+    var height: Int { self == .eco720p30 ? 1280 : 1920 }
+    var targetFPS: Int32 { self == .pro1080p60 ? 60 : 30 }
 }
 
-// MARK: - 实时换脸与隐私遮挡设置
+// MARK: - 实时换脸与隐私遮挡
 enum FaceSwapMode: String, Codable, CaseIterable, Identifiable {
     case off = "关闭"
     case photoSwap = "照片换脸"
-    case faceBlur = "人脸柔焦"
-    case mosaic = "隐私马赛克"
+    case faceBlur = "柔焦遮脸"
+    case mosaic = "马赛克"
     
     var id: String { rawValue }
 }
 
 struct FaceSwapSettings: Codable, Equatable {
     var mode: FaceSwapMode = .off
-    var opacity: Double = 0.92          // 融合透明度 0.3...1.0
-    var scaleAdjust: Double = 1.08      // 脸部贴合大小微调 0.8...1.4
-    var verticalOffset: Double = 0.0    // 上下位置微调 -0.2...0.2
-    var feather: Double = 0.38          // 边缘羽化融合 0.1...0.7
-    var colorMatch: Double = 0.55       // 肤色亮度自动适配 0...1
-    var maskIntensity: Double = 0.65    // 模糊/马赛克强度 0.2...1.0
+    var opacity: Double = 0.90
+    var scaleAdjust: Double = 1.06
+    var verticalOffset: Double = 0.0
+    var feather: Double = 0.42
+    var colorMatch: Double = 0.60
+    var maskIntensity: Double = 0.65
     
     var isEnabled: Bool { mode != .off }
 }
 
-// MARK: - 实时变声器设置（零延迟原生 DSP，同步写入录像与直播）
+// MARK: - 实时变声器
 enum VoicePreset: String, Codable, CaseIterable, Identifiable {
     case original = "原声"
     case uncle = "磁力大叔"
     case loli = "甜美萝莉"
-    case broadcaster = "播音男神"
-    case electronic = "赛博电音"
-    case robot = "机械人声"
+    case broadcaster = "播音腔"
+    case electronic = "电音"
+    case robot = "机械人"
     case custom = "自定义"
     
     var id: String { rawValue }
@@ -91,11 +64,11 @@ enum VoicePreset: String, Codable, CaseIterable, Identifiable {
     var defaultParams: (pitch: Double, reverb: Double, bass: Double, distortion: Double) {
         switch self {
         case .original:    return (0.0, 0.0, 0.0, 0.0)
-        case .uncle:       return (-3.8, 0.12, 8.0, 0.0)
-        case .loli:        return (5.5, 0.08, -4.0, 0.0)
-        case .broadcaster: return (-1.2, 0.18, 6.0, 0.0)
-        case .electronic:  return (2.0, 0.35, 3.0, 0.25)
-        case .robot:       return (-2.5, 0.28, -2.0, 0.65)
+        case .uncle:       return (-3.5, 0.10, 7.0, 0.0)
+        case .loli:        return (5.0, 0.06, -3.5, 0.0)
+        case .broadcaster: return (-1.0, 0.14, 5.5, 0.0)
+        case .electronic:  return (2.0, 0.30, 2.5, 0.22)
+        case .robot:       return (-2.2, 0.25, -2.0, 0.60)
         case .custom:      return (0.0, 0.0, 0.0, 0.0)
         }
     }
@@ -104,11 +77,11 @@ enum VoicePreset: String, Codable, CaseIterable, Identifiable {
 struct VoiceChangerSettings: Codable, Equatable {
     var isEnabled: Bool = false
     var preset: VoicePreset = .original
-    var pitchSemitones: Double = 0.0    // -12 ... +12 半音
-    var reverbMix: Double = 0.0         // 0 ... 1
-    var bassBoost: Double = 0.0         // -12 ... +12 dB
-    var distortionMix: Double = 0.0     // 0 ... 1
-    var monitorEarback: Bool = false    // 耳返监听（仅戴耳机时开启）
+    var pitchSemitones: Double = 0.0
+    var reverbMix: Double = 0.0
+    var bassBoost: Double = 0.0
+    var distortionMix: Double = 0.0
+    var monitorEarback: Bool = false
     
     var isActive: Bool {
         isEnabled && (abs(pitchSemitones) > 0.05 || reverbMix > 0.02 || abs(bassBoost) > 0.5 || distortionMix > 0.02)
@@ -117,73 +90,64 @@ struct VoiceChangerSettings: Codable, Equatable {
     mutating func applyPreset(_ newPreset: VoicePreset) {
         preset = newPreset
         if newPreset == .original {
-            isEnabled = false
-            pitchSemitones = 0
-            reverbMix = 0
-            bassBoost = 0
-            distortionMix = 0
+            isEnabled = false; pitchSemitones = 0; reverbMix = 0; bassBoost = 0; distortionMix = 0
             return
         }
         isEnabled = true
         guard newPreset != .custom else { return }
         let p = newPreset.defaultParams
-        pitchSemitones = p.pitch
-        reverbMix = p.reverb
-        bassBoost = p.bass
-        distortionMix = p.distortion
+        pitchSemitones = p.pitch; reverbMix = p.reverb; bassBoost = p.bass; distortionMix = p.distortion
     }
 }
 
-// MARK: - 美颜预设与参数
+// MARK: - 自然质感美颜预设（v7.0：分区肤质保留 + 曲线提亮 + 细腻微调）
 enum BeautyPreset: String, Codable, CaseIterable, Identifiable {
     case original = "原图"
-    case natural = "自然"
-    case fresh = "清透"
-    case vibrant = "元气"
-    case liveWhite = "直播冷白"
+    case natural = "自然裸肌"
+    case studio = "质感打光"
+    case fresh = "清透亮肤"
+    case vibrant = "气色元气"
     case custom = "自定义"
     
     var id: String { rawValue }
     
-    var defaultValues: (smooth: Double, whiten: Double, rosy: Double, slimFace: Double, bigEyes: Double) {
+    var defaultValues: (smooth: Double, whiten: Double, rosy: Double, sharpen: Double, slimFace: Double, bigEyes: Double) {
         switch self {
-        case .original:  return (0.0, 0.0, 0.0, 0.0, 0.0)
-        case .natural:   return (0.35, 0.25, 0.20, 0.20, 0.15)
-        case .fresh:     return (0.50, 0.45, 0.15, 0.30, 0.25)
-        case .vibrant:   return (0.45, 0.35, 0.50, 0.25, 0.30)
-        case .liveWhite: return (0.65, 0.65, 0.25, 0.40, 0.35)
-        case .custom:    return (0.35, 0.25, 0.20, 0.20, 0.15)
+        case .original: return (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+        case .natural:  return (0.28, 0.18, 0.15, 0.25, 0.15, 0.10)
+        case .studio:   return (0.38, 0.32, 0.18, 0.35, 0.22, 0.15)
+        case .fresh:    return (0.45, 0.48, 0.12, 0.30, 0.25, 0.18)
+        case .vibrant:  return (0.35, 0.26, 0.40, 0.28, 0.20, 0.22)
+        case .custom:   return (0.28, 0.18, 0.15, 0.25, 0.15, 0.10)
         }
     }
 }
 
 struct BeautySettings: Codable, Equatable {
     var preset: BeautyPreset = .natural
-    var smooth: Double = 0.35
-    var whiten: Double = 0.25
-    var rosy: Double = 0.20
-    var slimFace: Double = 0.20
-    var bigEyes: Double = 0.15
+    var smooth: Double = 0.28     // 细腻磨皮（保留纹理，不糊背景）
+    var whiten: Double = 0.18     // 曲线提亮（保护高光，不发灰）
+    var rosy: Double = 0.15       // 面部气色（仅作用于人脸，不染背景墙）
+    var sharpen: Double = 0.25    // 五官立体清晰度（保留眉眼睫毛锐度）
+    var slimFace: Double = 0.15   // 自然微瘦脸（不拉变形）
+    var bigEyes: Double = 0.10    // 自然微大眼
     
     var isEnabled: Bool {
-        smooth > 0.01 || whiten > 0.01 || rosy > 0.01 || slimFace > 0.01 || bigEyes > 0.01
+        smooth > 0.01 || whiten > 0.01 || rosy > 0.01 || sharpen > 0.01 || slimFace > 0.01 || bigEyes > 0.01
     }
     
     mutating func applyPreset(_ newPreset: BeautyPreset) {
         preset = newPreset
         guard newPreset != .custom else { return }
         let v = newPreset.defaultValues
-        smooth = v.smooth
-        whiten = v.whiten
-        rosy = v.rosy
-        slimFace = v.slimFace
-        bigEyes = v.bigEyes
+        smooth = v.smooth; whiten = v.whiten; rosy = v.rosy
+        sharpen = v.sharpen; slimFace = v.slimFace; bigEyes = v.bigEyes
     }
 }
 
 // MARK: - 工作模式
 enum StudioMode: String, Codable, CaseIterable, Identifiable {
-    case video = "视频录制"
+    case video = "录像"
     case teleprompter = "纯提词"
     case audio = "录音"
     case live = "直播"
@@ -202,9 +166,9 @@ enum StudioMode: String, Codable, CaseIterable, Identifiable {
 
 // MARK: - 滚动模式
 enum ScrollMode: String, Codable, CaseIterable, Identifiable {
-    case voice = "VOICEGLIDE"
+    case voice = "声控跟随"
     case fixedSpeed = "固定速度"
-    case wpm = "每分钟字数"
+    case wpm = "按字数/分"
     
     var id: String { rawValue }
 }
@@ -235,7 +199,7 @@ enum LivePlatform: String, Codable, CaseIterable, Identifiable {
         case .wechat: return "#07C160"
         case .youtube: return "#FF0000"
         case .tiktok: return "#25F4EE"
-        case .custom: return "#CCFF00"
+        case .custom: return "#F5A623"
         }
     }
     
@@ -251,16 +215,11 @@ enum LivePlatform: String, Codable, CaseIterable, Identifiable {
     
     var guideHint: String {
         switch self {
-        case .douyin:
-            return "打开抖音直播伴侣或网页版开播后台，复制「服务器地址」与「串流密钥/推流码」填入下方。"
-        case .wechat:
-            return "登录微信「视频号助手」-> 直播管理 -> 创建直播，选择推流开播，复制 RTMP 地址与推流码。"
-        case .youtube:
-            return "打开 YouTube Studio -> 直播，复制「直播网址 (rtmp://a.rtmp.youtube.com/live2)」和「直播密钥」。"
-        case .tiktok:
-            return "在 TikTok LIVE 后台或 LIVE Studio 获取 RTMP Server URL 与 Stream Key 并填入下方。"
-        case .custom:
-            return "输入任意标准 RTMP / RTMPS 推流服务器地址和推流密钥。"
+        case .douyin: return "打开抖音直播伴侣或网页版开播后台，复制「服务器地址」与「串流密钥/推流码」填入下方。"
+        case .wechat: return "登录微信「视频号助手」-> 直播管理 -> 创建直播，选择推流开播，复制 RTMP 地址与推流码。"
+        case .youtube: return "打开 YouTube Studio -> 直播，复制「直播网址」和「直播密钥」。"
+        case .tiktok: return "在 TikTok LIVE 后台或 LIVE Studio 获取 RTMP Server URL 与 Stream Key 并填入下方。"
+        case .custom: return "输入任意标准 RTMP / RTMPS 推流服务器地址和推流密钥。"
         }
     }
 }
@@ -297,17 +256,17 @@ struct ScriptItem: Identifiable, Codable, Hashable {
     }
 }
 
-// MARK: - 全局设置（自动本地持久化）
+// MARK: - 全局设置
 struct PromptSettings: Codable {
     var studioMode: StudioMode = .video
     var performanceTier: PerformanceTier = .balanced1080p30
-    var fontSize: Double = 30
+    var fontSize: Double = 28
     var textColorHex: String = "#FFFFFF"
-    var highlightColorHex: String = "#CCFF00"
+    var highlightColorHex: String = "#F5A623"
     var bgColorHex: String = "#000000"
-    var bgOpacity: Double = 0.55
+    var bgOpacity: Double = 0.50
     var scrollMode: ScrollMode = .voice
-    var fixedSpeed: Double = 48.0
+    var fixedSpeed: Double = 45.0
     var wordsPerMinute: Double = 180.0
     var countdownSeconds: Int = 3
     var isFrontCamera: Bool = true
@@ -317,7 +276,7 @@ struct PromptSettings: Codable {
     var showCompositionGrid: Bool = false
     var showReadingGuide: Bool = true
     var showEyeContactDot: Bool = true
-    var showPerformanceHUD: Bool = true
+    var showPerformanceHUD: Bool = false
     
     var beauty: BeautySettings = BeautySettings()
     var faceSwap: FaceSwapSettings = FaceSwapSettings()
@@ -332,7 +291,6 @@ struct PromptSettings: Codable {
         if let existing = liveConfigs[platform.rawValue] { return existing }
         return LiveStreamConfig(platform: platform, serverURL: platform.defaultServerURL, streamKey: "")
     }
-    
     mutating func setConfig(_ config: LiveStreamConfig) {
         liveConfigs[config.platform.rawValue] = config
     }
@@ -361,32 +319,32 @@ struct ColorPreset: Identifiable {
     
     static let textPresets: [ColorPreset] = [
         ColorPreset(name: "纯白", hex: "#FFFFFF"),
-        ColorPreset(name: "荧光绿", hex: "#CCFF00"),
-        ColorPreset(name: "电光青", hex: "#00F0FF"),
-        ColorPreset(name: "琥珀黄", hex: "#FFD60A"),
-        ColorPreset(name: "霓虹粉", hex: "#FF2A85"),
+        ColorPreset(name: "琥珀金", hex: "#F5A623"),
+        ColorPreset(name: "暖米白", hex: "#F3E5AB"),
+        ColorPreset(name: "清凉蓝", hex: "#7DD3FC"),
+        ColorPreset(name: "柔嫩绿", hex: "#86EFAC"),
         ColorPreset(name: "纯黑", hex: "#000000")
     ]
     
     static let bgPresets: [ColorPreset] = [
-        ColorPreset(name: "黑曜石", hex: "#000000"),
-        ColorPreset(name: "深炭灰", hex: "#16161D"),
-        ColorPreset(name: "午夜蓝", hex: "#0A192F"),
-        ColorPreset(name: "深墨绿", hex: "#0B2B26"),
+        ColorPreset(name: "纯黑", hex: "#000000"),
+        ColorPreset(name: "深炭灰", hex: "#18181B"),
+        ColorPreset(name: "深海蓝", hex: "#0F172A"),
+        ColorPreset(name: "深墨绿", hex: "#06201B"),
         ColorPreset(name: "纯白", hex: "#FFFFFF")
     ]
 }
 
-// MARK: - 本地数据仓库
+// MARK: - 本地持久化仓库
 class ScriptStore: ObservableObject {
     @Published var folders: [ScriptFolder] = [] { didSet { saveFolders() } }
     @Published var scripts: [ScriptItem] = [] { didSet { saveScripts() } }
     @Published var settings: PromptSettings = PromptSettings() { didSet { saveSettings() } }
     @Published var activeScriptForStudio: ScriptItem? = nil
     
-    private let foldersKey = "tp_folders_v6"
-    private let scriptsKey = "tp_scripts_v6"
-    private let settingsKey = "tp_settings_v6"
+    private let foldersKey = "tp_folders_v7"
+    private let scriptsKey = "tp_scripts_v7"
+    private let settingsKey = "tp_settings_v7"
     
     init() {
         loadData()
@@ -394,12 +352,12 @@ class ScriptStore: ObservableObject {
             scripts = [
                 ScriptItem(
                     folderId: nil,
-                    title: "v6.0 换脸变声全能演示",
+                    title: "口播测试脚本",
                     content: """
-                    欢迎使用 v6.0 旗舰版实时换脸变声提词器。
-                    点击右侧一级菜单的「换脸」按钮，可以从相册选一张脸部照片实时贴合，或开启柔焦与马赛克保护隐私。
-                    点击「变声」按钮，可以零延迟切换磁力大叔、甜美萝莉、播音男神或赛博电音，而且不影响语音跟随识别的准确度。
-                    顶部还会实时显示当前帧率与控温状态，确保 iPhone 15 Pro Max 长时间录像直播依然稳如泰山。
+                    大家好，欢迎来到今天的视频分享。
+                    现在语音跟随已经升级为连续字词加拼音双重校验，不会再出现误跳和滚动过快的问题。
+                    画面美颜也重构为分区质感算法，只柔化脸部皮肤，背景和五官细节依然清晰自然。
+                    右侧精简为五大一级入口，点击即可展开调节，用完可以一键收起，整个画面非常清爽。
                     """
                 )
             ]
@@ -415,15 +373,9 @@ class ScriptStore: ObservableObject {
            let decoded = try? JSONDecoder().decode(PromptSettings.self, from: data) { self.settings = decoded }
     }
     
-    private func saveFolders() {
-        if let data = try? JSONEncoder().encode(folders) { UserDefaults.standard.set(data, forKey: foldersKey) }
-    }
-    private func saveScripts() {
-        if let data = try? JSONEncoder().encode(scripts) { UserDefaults.standard.set(data, forKey: scriptsKey) }
-    }
-    private func saveSettings() {
-        if let data = try? JSONEncoder().encode(settings) { UserDefaults.standard.set(data, forKey: settingsKey) }
-    }
+    private func saveFolders() { if let d = try? JSONEncoder().encode(folders) { UserDefaults.standard.set(d, forKey: foldersKey) } }
+    private func saveScripts() { if let d = try? JSONEncoder().encode(scripts) { UserDefaults.standard.set(d, forKey: scriptsKey) } }
+    private func saveSettings() { if let d = try? JSONEncoder().encode(settings) { UserDefaults.standard.set(d, forKey: settingsKey) } }
     
     func addFolder(name: String) {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -444,7 +396,5 @@ class ScriptStore: ObservableObject {
             var updated = script; updated.updatedAt = Date(); scripts[idx] = updated
         }
     }
-    func deleteScript(_ script: ScriptItem) {
-        scripts.removeAll { $0.id == script.id }
-    }
+    func deleteScript(_ script: ScriptItem) { scripts.removeAll { $0.id == script.id } }
 }
