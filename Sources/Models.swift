@@ -221,9 +221,36 @@ struct ScriptItem: Identifiable, Codable, Hashable {
     }
 }
 
+/// 后置镜头选择（iPhone 多摄）
+enum BackLens: String, Codable, CaseIterable {
+    case auto      = "auto"
+    case ultraWide = "ultraWide"
+    case wide      = "wide"
+    case telephoto = "telephoto"
+
+    var label: String {
+        switch self {
+        case .auto: return "自动"
+        case .ultraWide: return "0.5×"
+        case .wide: return "1×"
+        case .telephoto: return "长焦"
+        }
+    }
+
+    var next: BackLens {
+        switch self {
+        case .auto: return .ultraWide
+        case .ultraWide: return .wide
+        case .wide: return .telephoto
+        case .telephoto: return .auto
+        }
+    }
+}
+
 struct PromptSettings: Codable {
     var studioMode: StudioMode = .video
     var performanceTier: PerformanceTier = .balanced1080p30
+    var backLens: BackLens? = nil
     var fontSize: Double = 28
     var textColorHex: String = "#FFFFFF"
     var highlightColorHex: String = "#F5A623"

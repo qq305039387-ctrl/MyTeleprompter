@@ -178,6 +178,19 @@ struct TeleprompterView: View {
             .padding(3).background(.ultraThinMaterial, in: Capsule())
             Spacer()
             if store.settings.studioMode == .video || store.settings.studioMode == .live {
+                if !store.settings.isFrontCamera {
+                    Button(action: {
+                        let next = (store.settings.backLens ?? .auto).next
+                        store.settings.backLens = next
+                        engine.setBackLens(next)
+                    }) {
+                        Text((store.settings.backLens ?? .auto).label)
+                            .font(.system(size: 11, weight: .heavy))
+                            .foregroundColor(.white)
+                            .frame(width: 36, height: 36)
+                            .background(.ultraThinMaterial, in: Circle())
+                    }
+                }
                 Button(action: { engine.flipCamera(); store.settings.isFrontCamera = engine.isFrontCamera }) {
                     Image(systemName: "arrow.triangle.2.circlepath.camera").font(.subheadline)
                         .foregroundColor(.white).frame(width: 36, height: 36).background(.ultraThinMaterial, in: Circle())
@@ -274,7 +287,6 @@ struct TeleprompterView: View {
             }
             if isSideDockExpanded {
                 VStack(spacing: 8) {
-                    dockButton(icon: "sparkles", title: "美颜", isLit: store.settings.beauty.isEnabled || activePanel == .beauty) { togglePanel(.beauty) }
                     dockButton(icon: "face.smiling", title: "换脸", isLit: store.settings.faceSwap.isEnabled || activePanel == .faceSwap) { togglePanel(.faceSwap) }
                     dockButton(icon: "waveform", title: "变声", isLit: store.settings.voiceChanger.isActive || activePanel == .voiceChanger) { togglePanel(.voiceChanger) }
                     dockButton(icon: "textformat.size", title: "提词", isLit: activePanel == .prompter || store.settings.scrollMode == .voice) { togglePanel(.prompter) }

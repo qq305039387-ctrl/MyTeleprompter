@@ -41,8 +41,36 @@ class TeleprompterEngine: NSObject, ObservableObject {
     @Published var hasLoadedFacePhoto: Bool = false
     @Published var facePhotoStatus: String = "尚未选择照片"
     
+    /// 提词显示行：先按换行切分，再把长段落切成「一口气能读完」的短句。
+    /// 这样语音跟随才会一行一行走，而不是整段跳。
     var scriptLines: [String] {
-        scriptText.components(separatedBy: .newlines).filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+        var result: [String] = []
+        for raw in scriptText.components(separatedBy: .newlines) {
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            if line.isEmpty { continue }
+            result.append(contentsOf: Self.splitForReading(line))
+        }
+        return result
+    }
+
+    /// 把一段文字切成不超过 maxLength 个字的短句，优先在标点处断开
+    static func splitForReading(_ text: String, maxLength: Int = 16) -> [String] {
+        let breakChars: Set<Character> = ["。", "！", "？", "；", "，", "、", "：", ".", "!", "?", ";", ",", ":", "…"]
+        var chunks: [String] = []
+        var current = ""
+        for ch in text {
+            if ch == "\n" || ch == "\r" { continue }
+            current.append(ch)
+            let hitBreak = breakChars.contains(ch)
+            if current.count >= maxLength || (hitBreak && current.count >= 6) {
+                let piece = current.trimmingCharacters(in: .whitespaces)
+                if !piece.isEmpty { chunks.append(piece) }
+                current = ""
+            }
+        }
+        let tail = current.trimmingCharacters(in: .whitespaces)
+        if !tail.isEmpty { chunks.append(tail) }
+        return chunks
     }
     
     let beautyEngine = BeautyFilterEngine()
@@ -52,6 +80,7 @@ class TeleprompterEngine: NSObject, ObservableObject {
     var currentBeautySettings: BeautySettings = BeautySettings()
     var currentFaceSwapSettings: FaceSwapSettings = FaceSwapSettings()
     var currentPerformanceTier: PerformanceTier = .balanced1080p30
+    var currentBackLens: BackLens = .auto
     
     let captureSession = AVCaptureSession()
     private let videoDataOutput = AVCaptureVideoDataOutput()
@@ -124,9 +153,14 @@ class TeleprompterEngine: NSObject, ObservableObject {
     
     func startStudioIO(settings: PromptSettings) {
         self.currentSettings = settings
-        self.currentBeautySettings = settings.beauty
+        // 美颜已移除：强制归零，保证相机画面为原始画质（不再磨皮/提亮）
+        var noBeauty = BeautySettings()
+        noBeauty.smooth = 0; noBeauty.whiten = 0; noBeauty.rosy = 0
+        noBeauty.sharpen = 0; noBeauty.slimFace = 0; noBeauty.bigEyes = 0
+        self.currentBeautySettings = noBeauty
         self.currentFaceSwapSettings = settings.faceSwap
         self.currentPerformanceTier = settings.performanceTier
+        self.currentBackLens = settings.backLens ?? .auto
         
         if settings.studioMode == .video || settings.studioMode == .live {
             startCamera(front: settings.isFrontCamera, tier: settings.performanceTier)
@@ -167,7 +201,26 @@ class TeleprompterEngine: NSObject, ObservableObject {
         for input in captureSession.inputs { captureSession.removeInput(input) }
         
         let position: AVCaptureDevice.Position = front ? .front : .back
-        if let videoDevice = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: position) {
+        var videoDevice: AVCaptureDevice?
+        if front {
+            videoDevice = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .front)
+        } else {
+            // 后置：按用户选择的镜头挑设备，取不到就回退广角
+            let wantedType: AVCaptureDevice.DeviceType
+            switch currentBackLens {
+            case .ultraWide: wantedType = .builtInUltraWideCamera
+            case .telephoto: wantedType = .builtInTelephotoCamera
+            case .wide, .auto: wantedType = .builtInWideAngleCamera
+            }
+            videoDevice = AVCaptureDevice.default(wantedType, for: .video, position: .back)
+            if videoDevice == nil {
+                videoDevice = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back)
+                if currentBackLens != .auto && currentBackLens != .wide {
+                    DispatchQueue.main.async { self.statusMessage = "该镜头不可用，已用广角" }
+                }
+            }
+        }
+        if let videoDevice = videoDevice {
             if let videoInput = try? AVCaptureDeviceInput(device: videoDevice), captureSession.canAddInput(videoInput) {
                 captureSession.addInput(videoInput)
             }
@@ -198,6 +251,17 @@ class TeleprompterEngine: NSObject, ObservableObject {
         sessionQueue.async {
             self.configureCaptureSession(front: self.isFrontCamera, tier: self.currentPerformanceTier)
             DispatchQueue.main.async { self.statusMessage = self.isFrontCamera ? "前置镜头" : "后置镜头" }
+        }
+    }
+
+    /// 切换后置镜头（0.5×/1×/长焦）
+    func setBackLens(_ lens: BackLens) {
+        guard !isRecording else { statusMessage = "请先暂停再切换镜头"; return }
+        guard !isFrontCamera else { statusMessage = "镜头选择仅后置可用"; return }
+        currentBackLens = lens
+        sessionQueue.async {
+            self.configureCaptureSession(front: false, tier: self.currentPerformanceTier)
+            DispatchQueue.main.async { self.statusMessage = "后置镜头 \(lens.label)" }
         }
     }
     
@@ -347,11 +411,19 @@ class TeleprompterEngine: NSObject, ObservableObject {
         writer.finishWriting { [weak self] in
             DispatchQueue.main.async {
                 guard let self = self else { completion?(); return }
-                if let url = segURL, writer.status == .completed {
-                    self.recordedSegments.append(VideoSegment(url: url, duration: duration))
-                    self.statusMessage = "已暂停（共 \(self.recordedSegments.count) 段）"
+                // 只要文件真的落盘就收下这一段。原来只认 writer.status == .completed，
+                // 一旦状态异常这一段就被丢掉，导致「继续录 / 完成」永远不出现。
+                if let url = segURL,
+                   FileManager.default.fileExists(atPath: url.path),
+                   let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+                   let size = attrs[.size] as? Int, size > 1024 {
+                    var finalDuration = duration
+                    let assetSeconds = AVURLAsset(url: url).duration.seconds
+                    if assetSeconds.isFinite, assetSeconds > 0.05 { finalDuration = assetSeconds }
+                    self.recordedSegments.append(VideoSegment(url: url, duration: finalDuration))
+                    self.statusMessage = "已暂停（共 \(self.recordedSegments.count) 段），可继续录或点完成保存"
                 } else {
-                    self.statusMessage = "分段保存异常"
+                    self.statusMessage = "分段保存异常，请重拍"
                 }
                 completion?()
             }
