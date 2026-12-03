@@ -35,6 +35,8 @@ class TeleprompterEngine: NSObject, ObservableObject {
     @Published var micLevel: Float = 0.0
     @Published var statusMessage: String = "就绪"
     @Published var isFrontCamera: Bool = true
+    /// 相册写入失败时生成的视频，界面用它弹出系统分享面板（可再存到相册/文件）
+    @Published var shareableVideoURL: URL? = nil
 
     /// 备用保存（UISaveVideoAtPathToSavedPhotosAlbum）的回调
     private var pendingFallbackSaveCompletion: ((Bool) -> Void)?
@@ -657,14 +659,17 @@ class TeleprompterEngine: NSObject, ObservableObject {
         let name = "未保存视频_\(Int(Date().timeIntervalSince1970)).mp4"
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
         var detail = ""
+        var savedURL: URL? = nil
         if let docs = docs {
             let dest = docs.appendingPathComponent(name)
             try? FileManager.default.removeItem(at: dest)
             if (try? FileManager.default.copyItem(at: url, to: dest)) != nil {
-                detail = "视频已保留到“文件”App 的 MyTeleprompter 目录"
+                savedURL = dest
+                detail = "视频已保留，请在弹出的分享面板中选择“存储到文件”或“存储视频”"
             }
         }
         DispatchQueue.main.async {
+            self.shareableVideoURL = savedURL
             self.statusMessage = "保存失败：\(reason)。\(detail)"
         }
     }

@@ -30,6 +30,7 @@ struct TeleprompterView: View {
     // 保存结果等引擎状态必须可见，否则用户只会看到“没反应”
     @State private var showStatusToast = false
     @State private var statusToastWork: DispatchWorkItem?
+    @State private var showShareSheet = false
     
     var body: some View {
         GeometryReader { geo in
@@ -155,6 +156,14 @@ struct TeleprompterView: View {
             statusToastWork = work
             withAnimation { showStatusToast = true }
             DispatchQueue.main.asyncAfter(deadline: .now() + 5, execute: work)
+        }
+        .onChange(of: engine.shareableVideoURL) { url in
+            if url != nil { showShareSheet = true }
+        }
+        .sheet(isPresented: $showShareSheet, onDismiss: { engine.shareableVideoURL = nil }) {
+            if let url = engine.shareableVideoURL {
+                ActivityView(activityItems: [url])
+            }
         }
         .onChange(of: store.settings.performanceTier) { newTier in
             if store.settings.studioMode == .video || store.settings.studioMode == .live {
@@ -641,6 +650,16 @@ struct TeleprompterView: View {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { AppDelegate.orientationLock = .allButUpsideDown }
         }
     }
+}
+
+struct ActivityView: UIViewControllerRepresentable {
+    let activityItems: [Any]
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: activityItems, applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
 }
 
 struct CompositionGridOverlay: View {
