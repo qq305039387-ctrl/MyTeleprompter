@@ -29,8 +29,12 @@ class MetalPreviewView: MTKView, MTKViewDelegate {
     required init(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     
     func update(image: CIImage) {
+        guard self.device != nil else { return }
         lock.lock(); self.currentImage = image; lock.unlock()
-        DispatchQueue.main.async { self.draw() }
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self, self.bounds.width > 0, self.bounds.height > 0 else { return }
+            self.draw()
+        }
     }
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
     func draw(in view: MTKView) {
@@ -39,7 +43,7 @@ class MetalPreviewView: MTKView, MTKViewDelegate {
         lock.unlock()
         guard let drawable = currentDrawable, let commandBuffer = commandQueue?.makeCommandBuffer() else { return }
         let drawableSize = view.drawableSize
-        guard drawableSize.width > 0 && drawableSize.height > 0 else { return }
+        guard drawableSize.width > 0 && drawableSize.height > 0 && image.extent.width > 0 && image.extent.height > 0 else { return }
         let scale = max(drawableSize.width / image.extent.width, drawableSize.height / image.extent.height)
         let scaled = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
         let tx = (drawableSize.width - scaled.extent.width) / 2.0 - scaled.extent.origin.x

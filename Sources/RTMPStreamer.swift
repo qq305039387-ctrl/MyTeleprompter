@@ -4,9 +4,7 @@ import VideoToolbox
 import AVFoundation
 import CoreMedia
 
-enum RTMPState: Equatable {
-    case idle, connecting, live, error(String)
-}
+enum RTMPState: Equatable { case idle, connecting, live, error(String) }
 
 class RTMPStreamer {
     var onStateChanged: ((RTMPState) -> Void)?
@@ -27,7 +25,7 @@ class RTMPStreamer {
             let cleanKey = streamKey.trimmingCharacters(in: .whitespacesAndNewlines)
             guard let url = URL(string: cleanServer), let host = url.host,
                   let scheme = url.scheme?.lowercased(), (scheme == "rtmp" || scheme == "rtmps") else {
-                self.notifyState(.error("推流地址格式无效（需 rtmp:// 或 rtmps://）")); return
+                self.notifyState(.error("推流地址格式无效")); return
             }
             guard !cleanKey.isEmpty else { self.notifyState(.error("请先填写推流码")); return }
             let isTLS = (scheme == "rtmps")
@@ -36,7 +34,6 @@ class RTMPStreamer {
             self.streamKey = cleanKey; self.tcUrl = cleanServer
             self.notifyState(.connecting)
             self.setupVideoEncoder(width: width, height: height, bitrate: bitrateKbps * 1000)
-            
             guard let nwPort = NWEndpoint.Port(rawValue: portVal) else { self.notifyState(.error("端口号无效")); return }
             let conn = NWConnection(host: NWEndpoint.Host(host), port: nwPort, using: isTLS ? .tls : .tcp)
             self.connection = conn
@@ -52,16 +49,13 @@ class RTMPStreamer {
             conn.start(queue: self.queue)
         }
     }
-    
     func stop() { queue.async { self.stopInternal(); self.notifyState(.idle) } }
-    
     private func stopInternal() {
         isPublishing = false; isConnected = false; sentVideoConfig = false; sentAudioConfig = false; startTime = nil
         if let s = vtSession { VTCompressionSessionInvalidate(s); vtSession = nil }
         audioConverter = nil; connection?.cancel(); connection = nil
     }
     private func notifyState(_ state: RTMPState) { DispatchQueue.main.async { self.onStateChanged?(state) } }
-    
     private func performHandshake() {
         var c0c1 = Data([0x03]); c0c1.append(Data(repeating: 0, count: 8))
         var rnd = [UInt8](repeating: 0, count: 1528)
@@ -74,15 +68,12 @@ class RTMPStreamer {
             }
         }
     }
-    
     private func sendConnectAndPublishSequence() {
         var cs = Data(); var sizeBE = UInt32(4096).bigEndian; cs.append(Data(bytes: &sizeBE, count: 4))
         sendRTMPMessage(csid: 2, msgType: 1, streamId: 0, timestamp: 0, payload: cs)
-        var body = Data()
-        body.append(amf0String("connect")); body.append(amf0Number(1.0))
+        var body = Data(); body.append(amf0String("connect")); body.append(amf0Number(1.0))
         body.append(amf0Object([("app", amf0String(appName)), ("type", amf0String("nonprivate")), ("flashVer", amf0String("FMLE/3.0")), ("tcUrl", amf0String(tcUrl))]))
         sendRTMPMessage(csid: 3, msgType: 20, streamId: 0, timestamp: 0, payload: body)
-        
         queue.asyncAfter(deadline: .now() + 0.35) { [weak self] in
             guard let self = self, self.isConnected else { return }
             var r = Data(); r.append(self.amf0String("releaseStream")); r.append(self.amf0Number(2.0)); r.append(Data([0x05])); r.append(self.amf0String(self.streamKey))
@@ -99,18 +90,13 @@ class RTMPStreamer {
             self.isPublishing = true; self.notifyState(.live); self.drainIncoming()
         }
     }
-    
     private func drainIncoming() {
         connection?.receive(minimumIncompleteLength: 1, maximumLength: 4096) { [weak self] _, _, isComplete, error in
             guard let self = self else { return }
-            if isComplete || error != nil {
-                if self.isPublishing { self.notifyState(.error("推流连接已断开")); self.stopInternal() }
-                return
-            }
+            if isComplete || error != nil { if self.isPublishing { self.notifyState(.error("推流已断开")); self.stopInternal() }; return }
             if self.isConnected { self.drainIncoming() }
         }
     }
-    
     func appendVideoPixelBuffer(_ pixelBuffer: CVPixelBuffer, presentationTime: CMTime) {
         queue.async {
             guard self.isPublishing, let session = self.vtSession else { return }
@@ -121,22 +107,18 @@ class RTMPStreamer {
             }
         }
     }
-    
     func appendProcessedAudioBuffer(_ pcmBuffer: AVAudioPCMBuffer, presentationTime: CMTime) {
         queue.async {
             guard self.isPublishing else { return }
             let inFormat = pcmBuffer.format; let tsMs = self.relativeTimestampMs(presentationTime)
             if self.audioConverter == nil {
                 var outASBD = AudioStreamBasicDescription(mSampleRate: inFormat.sampleRate, mFormatID: kAudioFormatMPEG4AAC, mFormatFlags: 0, mBytesPerPacket: 0, mFramesPerPacket: 1024, mBytesPerFrame: 0, mChannelsPerFrame: 1, mBitsPerChannel: 0, mReserved: 0)
-                if let outFormat = AVAudioFormat(streamDescription: &outASBD) {
-                    self.audioConverter = AVAudioConverter(from: inFormat, to: outFormat); self.audioConverter?.bitRate = 64000
-                }
+                if let outFormat = AVAudioFormat(streamDescription: &outASBD) { self.audioConverter = AVAudioConverter(from: inFormat, to: outFormat); self.audioConverter?.bitRate = 64000 }
             }
             if !self.sentAudioConfig {
                 let asc: [UInt8] = inFormat.sampleRate >= 47000 ? [0x11, 0x88] : [0x12, 0x08]
                 var h = Data([0xAF, 0x00]); h.append(contentsOf: asc)
-                self.sendRTMPMessage(csid: 4, msgType: 8, streamId: 1, timestamp: 0, payload: h)
-                self.sentAudioConfig = true
+                self.sendRTMPMessage(csid: 4, msgType: 8, streamId: 1, timestamp: 0, payload: h); self.sentAudioConfig = true
             }
             guard let converter = self.audioConverter else { return }
             let outBuffer = AVAudioCompressedBuffer(format: converter.outputFormat, packetCapacity: 1, maximumPacketSize: 2048)
@@ -151,7 +133,6 @@ class RTMPStreamer {
             }
         }
     }
-    
     private func setupVideoEncoder(width: Int32, height: Int32, bitrate: Int) {
         var session: VTCompressionSession?
         guard VTCompressionSessionCreate(allocator: kCFAllocatorDefault, width: width, height: height, codecType: kCMVideoCodecType_H264, encoderSpecification: nil, imageBufferAttributes: nil, compressedDataAllocator: nil, outputCallback: nil, refcon: nil, compressionSessionOut: &session) == noErr, let s = session else { return }
@@ -160,10 +141,8 @@ class RTMPStreamer {
         VTSessionSetProperty(s, key: kVTCompressionPropertyKey_AverageBitRate, value: bitrate as CFNumber)
         VTSessionSetProperty(s, key: kVTCompressionPropertyKey_MaxKeyFrameInterval, value: 60 as CFNumber)
         VTSessionSetProperty(s, key: kVTCompressionPropertyKey_AllowFrameReordering, value: kCFBooleanFalse)
-        VTCompressionSessionPrepareToEncodeFrames(s)
-        self.vtSession = s
+        VTCompressionSessionPrepareToEncodeFrames(s); self.vtSession = s
     }
-    
     private func handleEncodedVideo(_ sampleBuffer: CMSampleBuffer) {
         guard isPublishing else { return }
         let tsMs = relativeTimestampMs(CMSampleBufferGetPresentationTimeStamp(sampleBuffer))
@@ -179,7 +158,6 @@ class RTMPStreamer {
         var tag = Data([isKey ? 0x17 : 0x27, 0x01, 0x00, 0x00, 0x00]); tag.append(Data(bytes: p, count: len))
         sendRTMPMessage(csid: 6, msgType: 9, streamId: 1, timestamp: tsMs, payload: tag)
     }
-    
     private func buildAVCC(_ fd: CMFormatDescription) -> Data? {
         var spsP: UnsafePointer<UInt8>?; var spsN = 0; var ppsP: UnsafePointer<UInt8>?; var ppsN = 0
         guard CMVideoFormatDescriptionGetH264ParameterSetAtIndex(fd, parameterSetIndex: 0, parameterSetPointerOut: &spsP, parameterSetSizeOut: &spsN, parameterSetCountOut: nil, nalUnitHeaderLengthOut: nil) == noErr,
@@ -191,7 +169,6 @@ class RTMPStreamer {
         var pl = UInt16(ppsN).bigEndian; d.append(Data(bytes: &pl, count: 2)); d.append(Data(bytes: pps, count: ppsN))
         return d
     }
-    
     private func sendRTMPMessage(csid: UInt8, msgType: UInt8, streamId: UInt32, timestamp: UInt32, payload: Data) {
         let cs = 4096; var pkt = Data(); var off = 0
         while off < payload.count {
@@ -202,8 +179,7 @@ class RTMPStreamer {
                 pkt.append(UInt8((ts >> 16) & 0xFF)); pkt.append(UInt8((ts >> 8) & 0xFF)); pkt.append(UInt8(ts & 0xFF))
                 let l = payload.count
                 pkt.append(UInt8((l >> 16) & 0xFF)); pkt.append(UInt8((l >> 8) & 0xFF)); pkt.append(UInt8(l & 0xFF))
-                pkt.append(msgType)
-                var sid = streamId.littleEndian; pkt.append(Data(bytes: &sid, count: 4))
+                pkt.append(msgType); var sid = streamId.littleEndian; pkt.append(Data(bytes: &sid, count: 4))
             } else { pkt.append(0xC0 | (csid & 0x3F)) }
             pkt.append(payload.subdata(in: off..<end)); off = end
         }
@@ -216,7 +192,6 @@ class RTMPStreamer {
             DispatchQueue.main.async { self.onBitrateUpdate?(kbps) }
         }
     }
-    
     private func sendRaw(_ d: Data, completion: (() -> Void)?) { connection?.send(content: d, completion: .contentProcessed { _ in completion?() }) }
     private func receiveExact(length: Int, accumulated: Data = Data(), completion: @escaping (Data) -> Void) {
         let rem = length - accumulated.count

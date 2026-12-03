@@ -4,6 +4,12 @@ import Photos
 import Combine
 import UIKit
 
+struct VideoSegment: Identifiable, Equatable {
+    let id = UUID()
+    let url: URL
+    let duration: TimeInterval
+}
+
 class TeleprompterEngine: NSObject, ObservableObject {
     @Published var scriptText: String = ""
     @Published var currentLineIndex: Int = 0
@@ -15,6 +21,15 @@ class TeleprompterEngine: NSObject, ObservableObject {
     @Published var liveState: RTMPState = .idle
     @Published var liveBitrateKbps: Double = 0
     @Published var liveElapsedSeconds: Int = 0
+    
+    // v8.0 分段拍摄状态
+    @Published var recordedSegments: [VideoSegment] = []
+    @Published var currentSegmentDuration: TimeInterval = 0
+    @Published var isMergingSegments: Bool = false
+    
+    var totalRecordedDuration: TimeInterval {
+        recordedSegments.reduce(0) { $0 + $1.duration } + currentSegmentDuration
+    }
     
     @Published var countdownValue: Int = 0
     @Published var micLevel: Float = 0.0
@@ -49,13 +64,14 @@ class TeleprompterEngine: NSObject, ObservableObject {
     private var pixelBufferAdaptor: AVAssetWriterInputPixelBufferAdaptor?
     private var audioWriterInput: AVAssetWriterInput?
     private var isWritingSessionStarted = false
-    private var recordingOutputURL: URL?
+    private var currentSegmentURL: URL?
+    private var segmentStartTime: Date?
+    private var segmentTickTimer: Timer?
     private let writerLock = NSLock()
     
     private var audioRecordFile: AVAudioFile?
     private let audioFileLock = NSLock()
     
-    // VoiceGlide 语音识别 + 防过快滚动防抖状态
     private let speechRecognizer = SFSpeechRecognizer(locale: Locale(identifier: "zh-CN"))
     private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
     private var recognitionTask: SFSpeechRecognitionTask?
@@ -111,15 +127,24 @@ class TeleprompterEngine: NSObject, ObservableObject {
         self.currentBeautySettings = settings.beauty
         self.currentFaceSwapSettings = settings.faceSwap
         self.currentPerformanceTier = settings.performanceTier
-        voiceEngine.start(settings: settings.voiceChanger)
+        
         if settings.studioMode == .video || settings.studioMode == .live {
             startCamera(front: settings.isFrontCamera, tier: settings.performanceTier)
         } else {
             stopCamera()
         }
+        // 延迟 0.25 秒启动音频引擎，避免与相机首次授权弹窗并发抢占 AVAudioSession
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+            self?.voiceEngine.start(settings: settings.voiceChanger)
+        }
     }
     
-    func stopStudioIO() { stopAll(); stopCamera(); voiceEngine.stop() }
+    func stopStudioIO() {
+        stopAll()
+        cleanupAllSegmentFiles()
+        stopCamera()
+        voiceEngine.stop()
+    }
     
     func startCamera(front: Bool, tier: PerformanceTier) {
         self.isFrontCamera = front; self.currentPerformanceTier = tier
@@ -168,7 +193,7 @@ class TeleprompterEngine: NSObject, ObservableObject {
     }
     
     func flipCamera() {
-        guard !isRecording else { statusMessage = "录制中无法切换镜头"; return }
+        guard !isRecording else { statusMessage = "请先暂停再翻转镜头"; return }
         isFrontCamera.toggle()
         sessionQueue.async {
             self.configureCaptureSession(front: self.isFrontCamera, tier: self.currentPerformanceTier)
@@ -208,19 +233,42 @@ class TeleprompterEngine: NSObject, ObservableObject {
         if isScrolling && settings.scrollMode != .voice { startScrollingOnly(settings: settings) }
     }
     
+    // MARK: - 主按钮：录像模式支持分段暂停/继续；其他模式保持原逻辑
     func triggerPrimaryAction(settings: PromptSettings) {
         self.currentSettings = settings
-        if isRecording || isLiveStreaming || countdownValue > 0 || (settings.studioMode == .teleprompter && isScrolling) {
+        if countdownValue > 0 {
+            countdownTimer?.invalidate(); countdownTimer = nil; countdownValue = 0; return
+        }
+        
+        if settings.studioMode == .video {
+            if isRecording {
+                pauseCurrentVideoSegment()
+            } else {
+                // 仅在第一段且开启倒计时时倒计时；续拍分段直接开拍更顺手
+                if recordedSegments.isEmpty && settings.countdownSeconds > 0 {
+                    startCountdown(seconds: settings.countdownSeconds) { [weak self] in
+                        self?.startNewVideoSegment(tier: settings.performanceTier)
+                        self?.startScrollingOnly(settings: settings)
+                    }
+                } else {
+                    startNewVideoSegment(tier: settings.performanceTier)
+                    startScrollingOnly(settings: settings)
+                }
+            }
+            return
+        }
+        
+        if isRecording || isLiveStreaming || (settings.studioMode == .teleprompter && isScrolling) {
             stopAll(); return
         }
         if settings.countdownSeconds > 0 {
-            startCountdown(seconds: settings.countdownSeconds) { [weak self] in self?.beginPrimaryMode(settings: settings) }
-        } else { beginPrimaryMode(settings: settings) }
+            startCountdown(seconds: settings.countdownSeconds) { [weak self] in self?.beginOtherMode(settings: settings) }
+        } else { beginOtherMode(settings: settings) }
     }
     
-    private func beginPrimaryMode(settings: PromptSettings) {
+    private func beginOtherMode(settings: PromptSettings) {
         switch settings.studioMode {
-        case .video: startVideoRecording(tier: settings.performanceTier); startScrollingOnly(settings: settings)
+        case .video: break
         case .teleprompter: startScrollingOnly(settings: settings); statusMessage = "提词滚动中"
         case .audio: startAudioOnlyRecording(); startScrollingOnly(settings: settings)
         case .live:
@@ -232,43 +280,17 @@ class TeleprompterEngine: NSObject, ObservableObject {
         }
     }
     
-    func stopAll() {
-        countdownTimer?.invalidate(); countdownTimer = nil; countdownValue = 0
-        stopScrollingOnly()
-        if isRecording {
-            audioFileLock.lock(); let wasAudio = (audioRecordFile != nil); audioRecordFile = nil; audioFileLock.unlock()
-            if wasAudio { statusMessage = "录音已保存" } else { stopVideoRecording() }
-            isRecording = false
-        }
-        if isLiveStreaming || liveState == .connecting { rtmpStreamer.stop(); statusMessage = "直播已结束" }
-    }
-    
-    func resetProgress() {
-        currentLineIndex = 0
-        scrollOffset = 0
-        lastLineAdvanceTime = .distantPast
-        lastMatchedSpokenCount = 0
-    }
-    
-    private func startCountdown(seconds: Int, completion: @escaping () -> Void) {
-        countdownValue = seconds; countdownTimer?.invalidate()
-        countdownTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] t in
-            guard let self = self else { return }
-            if self.countdownValue > 1 { self.countdownValue -= 1 } else { t.invalidate(); self.countdownValue = 0; completion() }
-        }
-    }
-    
-    private func startLiveTimer() {
-        liveElapsedSeconds = 0; liveDurationTimer?.invalidate()
-        liveDurationTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in self?.liveElapsedSeconds += 1 }
-    }
-    private func stopLiveTimer() { liveDurationTimer?.invalidate(); liveDurationTimer = nil }
-    
-    private func startVideoRecording(tier: PerformanceTier) {
+    // MARK: - 分段拍摄核心控制（开始新段 / 暂停当前段 / 撤回上一段 / 一键重拍 / 合成保存）
+    private func startNewVideoSegment(tier: PerformanceTier) {
         writerLock.lock(); defer { writerLock.unlock() }
-        let tempURL = FileManager.default.temporaryDirectory.appendingPathComponent("tp_v7_\(Int(Date().timeIntervalSince1970)).mp4")
-        try? FileManager.default.removeItem(at: tempURL); recordingOutputURL = tempURL
-        guard let writer = try? AVAssetWriter(outputURL: tempURL, fileType: .mp4) else { statusMessage = "无法初始化录像器"; return }
+        let segURL = FileManager.default.temporaryDirectory.appendingPathComponent("seg_\(UUID().uuidString).mp4")
+        try? FileManager.default.removeItem(at: segURL)
+        currentSegmentURL = segURL
+        
+        guard let writer = try? AVAssetWriter(outputURL: segURL, fileType: .mp4) else {
+            DispatchQueue.main.async { self.statusMessage = "无法初始化录像器" }
+            return
+        }
         let bitrate = (tier == .eco720p30) ? 4_500_000 : (tier == .pro1080p60 ? 12_000_000 : 8_000_000)
         let vInput = AVAssetWriterInput(mediaType: .video, outputSettings: [
             AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: tier.width, AVVideoHeightKey: tier.height,
@@ -285,26 +307,210 @@ class TeleprompterEngine: NSObject, ObservableObject {
         aInput.expectsMediaDataInRealTime = true
         if writer.canAdd(vInput) { writer.add(vInput) }
         if writer.canAdd(aInput) { writer.add(aInput) }
+        
         self.assetWriter = writer; self.videoWriterInput = vInput; self.pixelBufferAdaptor = adaptor; self.audioWriterInput = aInput
         self.isWritingSessionStarted = false
-        writer.startWriting(); isRecording = true; statusMessage = "录制中..."
-    }
-    
-    private func stopVideoRecording() {
-        writerLock.lock()
-        guard let writer = assetWriter else { writerLock.unlock(); return }
-        let outputURL = recordingOutputURL
-        videoWriterInput?.markAsFinished(); audioWriterInput?.markAsFinished()
-        assetWriter = nil; videoWriterInput = nil; pixelBufferAdaptor = nil; audioWriterInput = nil; isWritingSessionStarted = false
-        writerLock.unlock()
-        writer.finishWriting { [weak self] in
-            guard let url = outputURL, writer.status == .completed else { DispatchQueue.main.async { self?.statusMessage = "保存失败" }; return }
-            PHPhotoLibrary.shared().performChanges({ PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: url) }) { _, _ in
-                try? FileManager.default.removeItem(at: url)
-                DispatchQueue.main.async { self?.statusMessage = "已保存至相册" }
+        writer.startWriting()
+        
+        segmentStartTime = Date()
+        DispatchQueue.main.async {
+            self.isRecording = true
+            self.currentSegmentDuration = 0
+            self.statusMessage = "第 \(self.recordedSegments.count + 1) 段录制中..."
+            self.segmentTickTimer?.invalidate()
+            self.segmentTickTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+                guard let self = self, let start = self.segmentStartTime else { return }
+                self.currentSegmentDuration = Date().timeIntervalSince(start)
             }
         }
     }
+    
+    func pauseCurrentVideoSegment(completion: (() -> Void)? = nil) {
+        stopScrollingOnly()
+        segmentTickTimer?.invalidate(); segmentTickTimer = nil
+        
+        writerLock.lock()
+        guard let writer = assetWriter else {
+            writerLock.unlock()
+            DispatchQueue.main.async { self.isRecording = false; self.currentSegmentDuration = 0; completion?() }
+            return
+        }
+        let segURL = currentSegmentURL
+        let duration = max(0.2, Date().timeIntervalSince(segmentStartTime ?? Date()))
+        videoWriterInput?.markAsFinished(); audioWriterInput?.markAsFinished()
+        assetWriter = nil; videoWriterInput = nil; pixelBufferAdaptor = nil; audioWriterInput = nil
+        isWritingSessionStarted = false; currentSegmentURL = nil; segmentStartTime = nil
+        writerLock.unlock()
+        
+        DispatchQueue.main.async { self.isRecording = false; self.currentSegmentDuration = 0 }
+        
+        writer.finishWriting { [weak self] in
+            DispatchQueue.main.async {
+                guard let self = self else { completion?(); return }
+                if let url = segURL, writer.status == .completed {
+                    self.recordedSegments.append(VideoSegment(url: url, duration: duration))
+                    self.statusMessage = "已暂停（共 \(self.recordedSegments.count) 段）"
+                } else {
+                    self.statusMessage = "分段保存异常"
+                }
+                completion?()
+            }
+        }
+    }
+    
+    /// 撤回上一段
+    func undoLastSegment() {
+        guard !isRecording, let last = recordedSegments.popLast() else { return }
+        try? FileManager.default.removeItem(at: last.url)
+        statusMessage = recordedSegments.isEmpty ? "已撤回，可重新开拍" : "已撤回上一段（剩余 \(recordedSegments.count) 段）"
+    }
+    
+    /// 一键重拍（清空所有分段并重置提词进度）
+    func retakeAllSegments() {
+        if isRecording {
+            pauseCurrentVideoSegment { [weak self] in
+                self?.cleanupAllSegmentFiles()
+                self?.resetProgress()
+                self?.statusMessage = "已清空重拍"
+            }
+        } else {
+            cleanupAllSegmentFiles()
+            resetProgress()
+            statusMessage = "已清空重拍"
+        }
+    }
+    
+    /// 完成并无缝合成所有分段保存到相册
+    func finishAndSaveSegments() {
+        if isRecording {
+            pauseCurrentVideoSegment { [weak self] in
+                self?.mergeAndExportSegments()
+            }
+        } else {
+            mergeAndExportSegments()
+        }
+    }
+    
+    private func mergeAndExportSegments() {
+        guard !recordedSegments.isEmpty else { return }
+        isMergingSegments = true
+        statusMessage = "正在合成 \(recordedSegments.count) 段视频..."
+        let segmentsToMerge = recordedSegments
+        
+        // 只有 1 段时直接写入相册，零耗时
+        if segmentsToMerge.count == 1, let singleURL = segmentsToMerge.first?.url {
+            saveVideoToPhotos(url: singleURL) { [weak self] ok in
+                DispatchQueue.main.async {
+                    self?.isMergingSegments = false
+                    self?.cleanupAllSegmentFiles()
+                    self?.statusMessage = ok ? "视频已保存至相册" : "相册保存失败"
+                }
+            }
+            return
+        }
+        
+        // 多段使用 AVMutableComposition 无缝拼接
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let composition = AVMutableComposition()
+            guard let compVideo = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid),
+                  let compAudio = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) else {
+                DispatchQueue.main.async { self?.isMergingSegments = false; self?.statusMessage = "合成初始化失败" }
+                return
+            }
+            
+            var insertTime = CMTime.zero
+            for seg in segmentsToMerge {
+                let asset = AVURLAsset(url: seg.url)
+                let duration = asset.duration
+                guard duration.seconds > 0.05 else { continue }
+                let range = CMTimeRange(start: .zero, duration: duration)
+                if let vTrack = asset.tracks(withMediaType: .video).first {
+                    try? compVideo.insertTimeRange(range, of: vTrack, at: insertTime)
+                }
+                if let aTrack = asset.tracks(withMediaType: .audio).first {
+                    try? compAudio.insertTimeRange(range, of: aTrack, at: insertTime)
+                }
+                insertTime = CMTimeAdd(insertTime, duration)
+            }
+            
+            let mergedURL = FileManager.default.temporaryDirectory.appendingPathComponent("merged_\(Int(Date().timeIntervalSince1970)).mp4")
+            try? FileManager.default.removeItem(at: mergedURL)
+            
+            guard let exporter = AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetHighestQuality) else {
+                DispatchQueue.main.async { self?.isMergingSegments = false; self?.statusMessage = "导出器创建失败" }
+                return
+            }
+            exporter.outputURL = mergedURL
+            exporter.outputFileType = .mp4
+            exporter.shouldOptimizeForNetworkUse = true
+            
+            exporter.exportAsynchronously {
+                if exporter.status == .completed {
+                    self?.saveVideoToPhotos(url: mergedURL) { ok in
+                        try? FileManager.default.removeItem(at: mergedURL)
+                        DispatchQueue.main.async {
+                            self?.isMergingSegments = false
+                            self?.cleanupAllSegmentFiles()
+                            self?.statusMessage = ok ? "分段视频已合成并保存至相册" : "相册保存失败"
+                        }
+                    }
+                } else {
+                    DispatchQueue.main.async {
+                        self?.isMergingSegments = false
+                        self?.statusMessage = "视频合成失败"
+                    }
+                }
+            }
+        }
+    }
+    
+    private func saveVideoToPhotos(url: URL, completion: @escaping (Bool) -> Void) {
+        PHPhotoLibrary.shared().performChanges({
+            PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: url)
+        }) { saved, _ in
+            completion(saved)
+        }
+    }
+    
+    private func cleanupAllSegmentFiles() {
+        for seg in recordedSegments { try? FileManager.default.removeItem(at: seg.url) }
+        recordedSegments.removeAll()
+        currentSegmentDuration = 0
+    }
+    
+    func stopAll() {
+        countdownTimer?.invalidate(); countdownTimer = nil; countdownValue = 0
+        stopScrollingOnly()
+        if isRecording {
+            audioFileLock.lock(); let wasAudio = (audioRecordFile != nil); audioRecordFile = nil; audioFileLock.unlock()
+            if wasAudio {
+                statusMessage = "录音已保存"
+                isRecording = false
+            } else {
+                pauseCurrentVideoSegment()
+            }
+        }
+        if isLiveStreaming || liveState == .connecting { rtmpStreamer.stop(); statusMessage = "直播已结束" }
+    }
+    
+    func resetProgress() {
+        currentLineIndex = 0; scrollOffset = 0
+        lastLineAdvanceTime = .distantPast; lastMatchedSpokenCount = 0
+    }
+    
+    private func startCountdown(seconds: Int, completion: @escaping () -> Void) {
+        countdownValue = seconds; countdownTimer?.invalidate()
+        countdownTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] t in
+            guard let self = self else { return }
+            if self.countdownValue > 1 { self.countdownValue -= 1 } else { t.invalidate(); self.countdownValue = 0; completion() }
+        }
+    }
+    
+    private func startLiveTimer() {
+        liveElapsedSeconds = 0; liveDurationTimer?.invalidate()
+        liveDurationTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in self?.liveElapsedSeconds += 1 }
+    }
+    private func stopLiveTimer() { liveDurationTimer?.invalidate(); liveDurationTimer = nil }
     
     private func startAudioOnlyRecording() {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
@@ -323,17 +529,13 @@ class TeleprompterEngine: NSObject, ObservableObject {
         scrollTimer = Timer.scheduledTimer(withTimeInterval: 0.03, repeats: true) { [weak self] _ in self?.scrollOffset += step }
     }
     
-    // MARK: - VoiceGlide 修复版：连续子串 + 中文拼音容错 + 冷却时间 + 已读字数消费
     private func startSpeechRecognition() {
         stopSpeechRecognition()
-        lastLineAdvanceTime = .distantPast
-        lastMatchedSpokenCount = 0
-        
+        lastLineAdvanceTime = .distantPast; lastMatchedSpokenCount = 0
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.shouldReportPartialResults = true
         if speechRecognizer?.supportsOnDeviceRecognition == true { request.requiresOnDeviceRecognition = true }
         self.recognitionRequest = request
-        
         recognitionTask = speechRecognizer?.recognitionTask(with: request) { [weak self] result, _ in
             guard let self = self, let result = result else { return }
             self.matchSpokenTextToScript(result.bestTranscription.formattedString)
@@ -347,11 +549,8 @@ class TeleprompterEngine: NSObject, ObservableObject {
     
     private func matchSpokenTextToScript(_ spokenText: String) {
         let cleanSpoken = normalizeForMatch(spokenText)
-        
-        // 1. 至少新说出 2 个有效字，且距离上次换行满 0.75 秒冷却期
         guard cleanSpoken.count >= lastMatchedSpokenCount + 2 else { return }
         guard Date().timeIntervalSince(lastLineAdvanceTime) >= 0.75 else { return }
-        
         let lines = scriptLines
         guard currentLineIndex < lines.count - 1 else { return }
         
@@ -359,62 +558,40 @@ class TeleprompterEngine: NSObject, ObservableObject {
         let currentLine = normalizeForMatch(lines[currentLineIndex])
         let nextIndex = currentLineIndex + 1
         let nextLine = normalizeForMatch(lines[nextIndex])
-        
         var targetIndex: Int? = nil
         
-        // 判定 A：读到当前行后半段（连续命中 3 字或拼音匹配）
         if currentLine.count >= 4 {
             let tailLen = max(3, Int(Double(currentLine.count) * 0.45))
-            let currentTail = String(currentLine.suffix(tailLen))
-            if hasContiguousOrPinyinMatch(spoken: recentTail, in: currentTail, minChars: 3) {
-                targetIndex = nextIndex
-            }
+            if hasContiguousOrPinyinMatch(spoken: recentTail, in: String(currentLine.suffix(tailLen)), minChars: 3) { targetIndex = nextIndex }
         }
-        
-        // 判定 B：已开口读下一行
         if targetIndex == nil {
             let reqLen = nextLine.count <= 3 ? max(2, nextLine.count) : 3
-            if hasContiguousOrPinyinMatch(spoken: recentTail, in: nextLine, minChars: reqLen) {
-                targetIndex = nextIndex
-            }
+            if hasContiguousOrPinyinMatch(spoken: recentTail, in: nextLine, minChars: reqLen) { targetIndex = nextIndex }
         }
-        
-        // 判定 C：跨 1 行跳读（严格要求连续命中 4 字）
         let skipIndex = currentLineIndex + 2
         if targetIndex == nil && skipIndex < lines.count {
             let skipLine = normalizeForMatch(lines[skipIndex])
-            if skipLine.count >= 4 && hasContiguousMatch(spoken: recentTail, in: skipLine, minLength: 4) {
-                targetIndex = skipIndex
-            }
+            if skipLine.count >= 4 && hasContiguousMatch(spoken: recentTail, in: skipLine, minLength: 4) { targetIndex = skipIndex }
         }
-        
         if let newIndex = targetIndex {
-            lastLineAdvanceTime = Date()
-            lastMatchedSpokenCount = cleanSpoken.count
+            lastLineAdvanceTime = Date(); lastMatchedSpokenCount = cleanSpoken.count
             DispatchQueue.main.async { self.currentLineIndex = newIndex }
         }
     }
     
     private func normalizeForMatch(_ text: String) -> String {
-        let allowed = CharacterSet.alphanumerics
-        return String(text.unicodeScalars.filter { allowed.contains($0) }).lowercased()
+        String(text.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }).lowercased()
     }
-    
     private func hasContiguousMatch(spoken: String, in target: String, minLength: Int) -> Bool {
         guard spoken.count >= minLength, target.count >= minLength, minLength > 0 else { return false }
         let chars = Array(spoken)
-        for i in 0...(chars.count - minLength) {
-            if target.contains(String(chars[i..<(i + minLength)])) { return true }
-        }
+        for i in 0...(chars.count - minLength) { if target.contains(String(chars[i..<(i + minLength)])) { return true } }
         return false
     }
-    
-    /// 优先字面连续匹配，未命中时用无声调拼音兜底（解决同音错别字卡行）
     private func hasContiguousOrPinyinMatch(spoken: String, in target: String, minChars: Int) -> Bool {
         if hasContiguousMatch(spoken: spoken, in: target, minLength: minChars) { return true }
         guard spoken.count >= minChars, target.count >= minChars else { return false }
-        let chars = Array(spoken)
-        let targetPinyin = toCompactPinyin(target)
+        let chars = Array(spoken); let targetPinyin = toCompactPinyin(target)
         guard !targetPinyin.isEmpty else { return false }
         for i in 0...(chars.count - minChars) {
             let subPinyin = toCompactPinyin(String(chars[i..<(i + minChars)]))
@@ -422,10 +599,8 @@ class TeleprompterEngine: NSObject, ObservableObject {
         }
         return false
     }
-    
     private func toCompactPinyin(_ text: String) -> String {
-        guard let latin = text.applyingTransform(.toLatin, reverse: false)?
-            .applyingTransform(.stripDiacritics, reverse: false) else { return "" }
+        guard let latin = text.applyingTransform(.toLatin, reverse: false)?.applyingTransform(.stripDiacritics, reverse: false) else { return "" }
         return String(latin.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }).lowercased()
     }
     
@@ -433,14 +608,11 @@ class TeleprompterEngine: NSObject, ObservableObject {
         fpsFrameCount += 1
         let now = Date(); let elapsed = now.timeIntervalSince(lastFPSTick)
         if elapsed >= 1.0 {
-            let fps = Int(Double(fpsFrameCount) / elapsed)
-            fpsFrameCount = 0; lastFPSTick = now
+            let fps = Int(Double(fpsFrameCount) / elapsed); fpsFrameCount = 0; lastFPSTick = now
             let thermalText: String
             switch ProcessInfo.processInfo.thermalState {
-            case .nominal: thermalText = "低温"
-            case .fair: thermalText = "微温"
-            case .serious: thermalText = "较热"
-            case .critical: thermalText = "过热"
+            case .nominal: thermalText = "低温"; case .fair: thermalText = "微温"
+            case .serious: thermalText = "较热"; case .critical: thermalText = "过热"
             @unknown default: thermalText = "正常"
             }
             DispatchQueue.main.async { self.currentFPS = fps; self.thermalLabel = thermalText }

@@ -34,9 +34,7 @@ struct OCRScannerView: View {
                                 .background(AppTheme.elevatedBg, in: RoundedRectangle(cornerRadius: 14))
                         }
                     }
-                    if let img = selectedImage {
-                        Image(uiImage: img).resizable().scaledToFit().frame(maxHeight: 140).cornerRadius(12)
-                    }
+                    if let img = selectedImage { Image(uiImage: img).resizable().scaledToFit().frame(maxHeight: 140).cornerRadius(12) }
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {
                             Text("识别结果").font(.caption).foregroundColor(AppTheme.textSecondary)

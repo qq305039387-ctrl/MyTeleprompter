@@ -2,6 +2,9 @@ import Foundation
 import AVFoundation
 import CoreMedia
 
+/// 防闪退加固版实时音频与变声引擎：
+/// - 严格先申请麦克风权限再访问 AVAudioEngine.inputNode（根除进入相机瞬间闪退）
+/// - installTap 使用 format: nil 自适应硬件采样率（兼容 iPhone 麦克风与蓝牙耳机）
 class VoiceChangerEngine {
     var onRawBuffer: ((AVAudioPCMBuffer) -> Void)?
     var onProcessedBuffer: ((AVAudioPCMBuffer, CMSampleBuffer?) -> Void)?
@@ -14,54 +17,74 @@ class VoiceChangerEngine {
     private let reverbNode = AVAudioUnitReverb()
     private let tapMixer = AVAudioMixerNode()
     
+    private let audioQueue = DispatchQueue(label: "com.myteleprompter.voiceEngine")
     private var isRunning = false
-    private var isConfigured = false
+    private var isNodesAttached = false
     private var currentSettings = VoiceChangerSettings()
     
-    init() { setupAudioGraph() }
+    init() {
+        setupNodes()
+    }
     
-    private func setupAudioGraph() {
+    private func setupNodes() {
         eqNode.bands[0].filterType = .lowShelf; eqNode.bands[0].frequency = 140; eqNode.bands[0].bypass = false
         eqNode.bands[1].filterType = .parametric; eqNode.bands[1].frequency = 1400; eqNode.bands[1].bandwidth = 1.0; eqNode.bands[1].bypass = false
         eqNode.bands[2].filterType = .highShelf; eqNode.bands[2].frequency = 4800; eqNode.bands[2].bypass = false
         distortionNode.loadFactoryPreset(.speechRadioTower); distortionNode.wetDryMix = 0
         reverbNode.loadFactoryPreset(.mediumHall); reverbNode.wetDryMix = 0
-        
-        audioEngine.attach(eqNode); audioEngine.attach(timePitchNode)
-        audioEngine.attach(distortionNode); audioEngine.attach(reverbNode); audioEngine.attach(tapMixer)
     }
     
     func start(settings: VoiceChangerSettings) {
         self.currentSettings = settings
-        applySettings(settings)
+        AVAudioSession.sharedInstance().requestRecordPermission { [weak self] granted in
+            guard granted, let self = self else { return }
+            self.audioQueue.async {
+                self.startEngineSafely(settings: settings)
+            }
+        }
+    }
+    
+    private func startEngineSafely(settings: VoiceChangerSettings) {
+        applySettingsInternal(settings)
         guard !isRunning else { return }
         
         let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.playAndRecord, mode: .measurement, options: [.defaultToSpeaker, .allowBluetooth, .mixWithOthers])
-        try? session.setPreferredIOBufferDuration(0.01)
-        try? session.setActive(true, options: .notifyOthersOnDeactivation)
-        
-        let inputNode = audioEngine.inputNode
-        let inputFormat = inputNode.outputFormat(forBus: 0)
-        guard inputFormat.sampleRate > 0 && inputFormat.channelCount > 0 else { return }
-        
-        if !isConfigured {
-            audioEngine.connect(inputNode, to: eqNode, format: inputFormat)
-            audioEngine.connect(eqNode, to: timePitchNode, format: inputFormat)
-            audioEngine.connect(timePitchNode, to: distortionNode, format: inputFormat)
-            audioEngine.connect(distortionNode, to: reverbNode, format: inputFormat)
-            audioEngine.connect(reverbNode, to: tapMixer, format: inputFormat)
-            audioEngine.connect(tapMixer, to: audioEngine.mainMixerNode, format: inputFormat)
-            isConfigured = true
+        do {
+            try session.setCategory(.playAndRecord, mode: .videoRecording, options: [.defaultToSpeaker, .allowBluetooth, .mixWithOthers])
+            try session.setActive(true, options: .notifyOthersOnDeactivation)
+        } catch {
+            return
         }
         
+        if !isNodesAttached {
+            audioEngine.attach(eqNode)
+            audioEngine.attach(timePitchNode)
+            audioEngine.attach(distortionNode)
+            audioEngine.attach(reverbNode)
+            audioEngine.attach(tapMixer)
+            isNodesAttached = true
+        }
+        
+        let inputNode = audioEngine.inputNode
+        let hwFormat = inputNode.inputFormat(forBus: 0)
+        guard hwFormat.sampleRate > 0 && hwFormat.channelCount > 0 else { return }
+        
+        // 统一使用硬件兼容格式连接节点，避免 NSException
+        audioEngine.disconnectNodeOutput(inputNode)
+        audioEngine.connect(inputNode, to: eqNode, format: hwFormat)
+        audioEngine.connect(eqNode, to: timePitchNode, format: hwFormat)
+        audioEngine.connect(timePitchNode, to: distortionNode, format: hwFormat)
+        audioEngine.connect(distortionNode, to: reverbNode, format: hwFormat)
+        audioEngine.connect(reverbNode, to: tapMixer, format: hwFormat)
+        audioEngine.connect(tapMixer, to: audioEngine.mainMixerNode, format: hwFormat)
+        
         inputNode.removeTap(onBus: 0)
-        inputNode.installTap(onBus: 0, bufferSize: 1024, format: inputFormat) { [weak self] buffer, _ in
+        inputNode.installTap(onBus: 0, bufferSize: 1024, format: nil) { [weak self] buffer, _ in
             self?.onRawBuffer?(buffer)
         }
         
         tapMixer.removeTap(onBus: 0)
-        tapMixer.installTap(onBus: 0, bufferSize: 1024, format: inputFormat) { [weak self] buffer, _ in
+        tapMixer.installTap(onBus: 0, bufferSize: 1024, format: nil) { [weak self] buffer, _ in
             guard let self = self else { return }
             self.computeMicLevel(buffer)
             let pts = CMClockGetTime(CMClockGetHostTimeClock())
@@ -71,18 +94,31 @@ class VoiceChangerEngine {
         
         audioEngine.mainMixerNode.outputVolume = settings.monitorEarback ? 1.0 : 0.0
         audioEngine.prepare()
-        if (try? audioEngine.start()) != nil { isRunning = true }
+        do {
+            try audioEngine.start()
+            isRunning = true
+        } catch {
+            isRunning = false
+        }
     }
     
     func stop() {
-        guard isRunning else { return }
-        audioEngine.inputNode.removeTap(onBus: 0)
-        tapMixer.removeTap(onBus: 0)
-        audioEngine.stop()
-        isRunning = false
+        audioQueue.async { [weak self] in
+            guard let self = self, self.isRunning else { return }
+            self.audioEngine.inputNode.removeTap(onBus: 0)
+            self.tapMixer.removeTap(onBus: 0)
+            self.audioEngine.stop()
+            self.isRunning = false
+        }
     }
     
     func applySettings(_ settings: VoiceChangerSettings) {
+        audioQueue.async { [weak self] in
+            self?.applySettingsInternal(settings)
+        }
+    }
+    
+    private func applySettingsInternal(_ settings: VoiceChangerSettings) {
         self.currentSettings = settings
         if settings.isEnabled {
             timePitchNode.pitch = Float(settings.pitchSemitones * 100.0)
@@ -95,7 +131,9 @@ class VoiceChangerEngine {
             timePitchNode.pitch = 0; eqNode.bands[0].gain = 0; eqNode.bands[1].gain = 0; eqNode.bands[2].gain = 0
             reverbNode.wetDryMix = 0; distortionNode.wetDryMix = 0
         }
-        audioEngine.mainMixerNode.outputVolume = settings.monitorEarback ? 1.0 : 0.0
+        if isRunning {
+            audioEngine.mainMixerNode.outputVolume = settings.monitorEarback ? 1.0 : 0.0
+        }
     }
     
     private func computeMicLevel(_ buffer: AVAudioPCMBuffer) {
