@@ -20,6 +20,9 @@ targets:
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES
+        MARKETING_VERSION: "1.0.0"
+        CURRENT_PROJECT_VERSION: "1"
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_NSCameraUsageDescription: "用于前置摄像头录像"
         INFOPLIST_KEY_NSMicrophoneUsageDescription: "用于录像收音与语音提词"
         INFOPLIST_KEY_NSSpeechRecognitionUsageDescription: "用于本地离线语音识别滚动"
