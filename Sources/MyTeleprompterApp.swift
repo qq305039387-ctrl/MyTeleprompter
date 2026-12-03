@@ -16,8 +16,9 @@ struct MyTeleprompterApp: App {
 
     var body: some Scene {
         WindowGroup {
-            ScriptLibraryView()
+            MainTabView()
                 .environmentObject(store)
+                .preferredColorScheme(.dark)
         }
     }
 }

@@ -1,6 +1,10 @@
 import SwiftUI
 import UIKit
 
+enum SettingsFocusSection {
+    case all, text, color, scroll
+}
+
 struct TeleprompterView: View {
     @EnvironmentObject var store: ScriptStore
     @Environment(\.dismiss) var dismiss
@@ -9,15 +13,24 @@ struct TeleprompterView: View {
     @State var script: ScriptItem
     @State private var isEditing = false
     @State private var showSettings = false
-    @State private var isLandscapeLocked = false
+    @State private var showModeMenu = false
+    @State private var showLiveConfig = false
+    
+    // 悬浮提词框拖拽移动 & 缩放状态（复刻 IMG_6915 左右下角橙色手柄）
+    @State private var boxOffset: CGSize = .zero
+    @State private var dragStartOffset: CGSize = .zero
+    @State private var boxHeight: CGFloat = 250
+    @State private var resizeStartHeight: CGFloat = 250
     
     var body: some View {
         GeometryReader { geo in
             let isLandscape = geo.size.width > geo.size.height
+            let isPurePrompter = (store.settings.studioMode == .teleprompter)
+            let isCameraVisible = (store.settings.studioMode == .video || store.settings.studioMode == .live)
             
             ZStack {
-                // 1. 底层背景：录像模式显示相机，纯提词模式显示纯色背景
-                if store.settings.isCameraMode {
+                // 1. 背景层
+                if isCameraVisible {
                     CameraPreview(session: engine.captureSession)
                         .ignoresSafeArea()
                 } else {
@@ -25,386 +38,626 @@ struct TeleprompterView: View {
                         .ignoresSafeArea()
                 }
                 
-                // 2. 主界面布局（自适应横竖屏）
-                VStack(spacing: 0) {
-                    // 顶部工具栏
-                    topToolbar
-                        .padding(.horizontal)
-                        .padding(.top, isLandscape ? 8 : 12)
-                    
-                    // 提词内容区（纯提词模式占满屏幕，录像模式靠近镜头顶部）
-                    prompterArea(isLandscape: isLandscape, totalHeight: geo.size.height)
-                        .padding(.horizontal, isLandscape ? 40 : 12)
-                        .padding(.top, 8)
-                    
-                    if store.settings.isCameraMode {
-                        Spacer()
-                    }
-                    
-                    // 底部控制栏
-                    bottomControls(isLandscape: isLandscape)
-                        .padding(.bottom, isLandscape ? 12 : 24)
+                // 2. 主交互层
+                if isPurePrompter {
+                    pureTeleprompterLayout(geo: geo)
+                } else {
+                    cameraStudioLayout(geo: geo, isLandscape: isLandscape)
                 }
                 
-                // 3. 可视倒计时大字遮罩
+                // 3. 模式切换下拉毛玻璃菜单（复刻 IMG_6915）
+                if showModeMenu {
+                    Color.black.opacity(0.25)
+                        .ignoresSafeArea()
+                        .onTapGesture { withAnimation { showModeMenu = false } }
+                    
+                    VStack {
+                        HStack {
+                            Spacer()
+                            modeDropdownMenu
+                                .padding(.trailing, 18)
+                                .padding(.top, 56)
+                        }
+                        Spacer()
+                    }
+                    .transition(.opacity.combined(with: .scale(scale: 0.95, anchor: .topTrailing)))
+                }
+                
+                // 4. 可视倒计时大字遮罩
                 if engine.countdownValue > 0 {
                     ZStack {
-                        Color.black.opacity(0.45).ignoresSafeArea()
+                        Color.black.opacity(0.55).ignoresSafeArea()
                         Text("\(engine.countdownValue)")
-                            .font(.system(size: 120, weight: .bold, design: .rounded))
-                            .foregroundColor(.yellow)
-                            .shadow(radius: 10)
+                            .font(.system(size: 130, weight: .bold, design: .rounded))
+                            .foregroundColor(AppTheme.accent)
+                            .shadow(radius: 12)
                     }
-                    .transition(.opacity)
                 }
             }
         }
         .onAppear {
             engine.scriptText = script.content
-            if store.settings.isCameraMode {
-                engine.startCamera(front: store.settings.isFrontCamera)
-            }
+            syncCameraForCurrentMode()
         }
         .onDisappear {
             engine.stopAll()
             engine.stopCamera()
-            // 自动保存修改后的脚本记录
             script.content = engine.scriptText
             store.updateScript(script)
-            // 退出时恢复自由旋转
             AppDelegate.orientationLock = .allButUpsideDown
         }
-        .onChange(of: store.settings.isCameraMode) { cameraOn in
+        .onChange(of: store.settings.studioMode) { _ in
             engine.stopAll()
-            if cameraOn {
-                engine.startCamera(front: store.settings.isFrontCamera)
-            } else {
-                engine.stopCamera()
-            }
+            syncCameraForCurrentMode()
         }
         .sheet(isPresented: $showSettings) {
-            PromptSettingsSheet()
+            PromptSettingsSheet(initialSection: .all)
+                .environmentObject(store)
+        }
+        .sheet(isPresented: $showLiveConfig) {
+            LivePlatformConfigSheet(platform: store.settings.selectedLivePlatform)
                 .environmentObject(store)
         }
     }
     
-    // MARK: - 顶部工具栏
-    private var topToolbar: some View {
-        HStack(spacing: 12) {
-            Button(action: { dismiss() }) {
-                Image(systemName: "chevron.left.circle.fill")
-                    .font(.title2)
-                    .foregroundColor(.white)
+    // MARK: - 相机 / 直播 / 录音 悬浮工作台（复刻 IMG_6915.PNG）
+    private func cameraStudioLayout(geo: GeometryProxy, isLandscape: Bool) -> some View {
+        VStack(spacing: 0) {
+            // 顶部栏
+            HStack {
+                Button(action: { dismiss() }) {
+                    Image(systemName: "chevron.left")
+                        .font(.title3.bold())
+                        .foregroundColor(.white)
+                        .frame(width: 44, height: 44)
+                        .background(.ultraThinMaterial, in: Circle())
+                        .overlay(Circle().stroke(Color.white.opacity(0.2), lineWidth: 1))
+                }
+                
+                Spacer()
+                
+                // 直播中状态徽章（显示平台 + 时长 + 实时码率）
+                if store.settings.studioMode == .live {
+                    Button(action: { showLiveConfig = true }) {
+                        HStack(spacing: 6) {
+                            Circle()
+                                .fill(engine.isLiveStreaming ? AppTheme.liveRed : AppTheme.accent)
+                                .frame(width: 8, height: 8)
+                            Text(engine.isLiveStreaming
+                                 ? "\(store.settings.selectedLivePlatform.rawValue) · \(formatElapsed(engine.liveElapsedSeconds)) · \(Int(engine.liveBitrateKbps))k"
+                                 : "\(store.settings.selectedLivePlatform.rawValue) 推流")
+                                .font(.caption.bold())
+                                .foregroundColor(.white)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(.ultraThinMaterial, in: Capsule())
+                    }
+                }
+                
+                Spacer()
+                
+                // 横竖屏切换
+                Button(action: toggleOrientation) {
+                    Image(systemName: "rotate.right")
+                        .font(.subheadline.bold())
+                        .foregroundColor(.white)
+                        .frame(width: 38, height: 38)
+                        .background(.ultraThinMaterial, in: Circle())
+                }
+                
+                // 模式切换按钮
+                Button(action: { withAnimation(.spring(response: 0.25)) { showModeMenu.toggle() } }) {
+                    HStack(spacing: 6) {
+                        Image(systemName: store.settings.studioMode.iconName)
+                        Text(store.settings.studioMode.rawValue)
+                            .font(.subheadline.bold())
+                    }
+                    .foregroundColor(.black)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
+                    .background(AppTheme.accent, in: Capsule())
+                }
             }
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
             
-            // 模式切换：录像 vs 纯提词
-            Picker("模式", selection: $store.settings.isCameraMode) {
-                Text("录像").tag(true)
-                Text("纯提词").tag(false)
+            // 可移动 + 可缩放悬浮提词框
+            ZStack(alignment: .bottom) {
+                prompterTextBox(height: boxHeight, bgOpacity: store.settings.bgOpacity)
+                
+                // 左下角移动手柄 + 右下角缩放手柄（复刻 IMG_6915）
+                HStack {
+                    Image(systemName: "arrow.up.and.down.and.arrow.left.and.right")
+                        .font(.system(size: 16, weight: .bold))
+                        .foregroundColor(AppTheme.accent)
+                        .frame(width: 40, height: 40)
+                        .background(Color.black.opacity(0.65), in: Circle())
+                        .gesture(
+                            DragGesture()
+                                .onChanged { val in
+                                    boxOffset = CGSize(
+                                        width: dragStartOffset.width + val.translation.width,
+                                        height: dragStartOffset.height + val.translation.height
+                                    )
+                                }
+                                .onEnded { _ in dragStartOffset = boxOffset }
+                        )
+                    
+                    Spacer()
+                    
+                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                        .font(.system(size: 16, weight: .bold))
+                        .foregroundColor(AppTheme.accent)
+                        .frame(width: 40, height: 40)
+                        .background(Color.black.opacity(0.65), in: Circle())
+                        .gesture(
+                            DragGesture()
+                                .onChanged { val in
+                                    boxHeight = min(geo.size.height * 0.65, max(140, resizeStartHeight + val.translation.height))
+                                }
+                                .onEnded { _ in resizeStartHeight = boxHeight }
+                        )
+                }
+                .padding(6)
             }
-            .pickerStyle(.segmented)
-            .frame(width: 130)
-            .background(Color.black.opacity(0.4))
-            .cornerRadius(8)
+            .padding(.horizontal, 10)
+            .padding(.top, 10)
+            .offset(boxOffset)
             
             Spacer()
             
-            // 前后摄像头反转（仅录像模式显示）
-            if store.settings.isCameraMode {
-                Button(action: {
-                    engine.flipCamera()
-                    store.settings.isFrontCamera = engine.isFrontCamera
-                }) {
-                    Image(systemName: "arrow.triangle.2.circlepath.camera.fill")
-                        .font(.title3)
-                        .padding(8)
-                        .background(Color.black.opacity(0.5))
-                        .foregroundColor(.white)
-                        .clipShape(Circle())
+            // 底部控制台（复刻 IMG_6915 三层结构）
+            VStack(spacing: 12) {
+                // 第一行：播放、VoiceGlide开关、实时麦克风绿色音量条、翻转摄像头
+                HStack(spacing: 12) {
+                    Button(action: { engine.toggleScrolling(settings: store.settings) }) {
+                        Image(systemName: engine.isScrolling ? "pause.fill" : "play.fill")
+                            .font(.title3)
+                            .foregroundColor(.white)
+                            .frame(width: 46, height: 46)
+                            .background(Color.black.opacity(0.65), in: Circle())
+                    }
+                    
+                    Button(action: {
+                        store.settings.scrollMode = (store.settings.scrollMode == .voice) ? .fixedSpeed : .voice
+                        engine.updateSpeedLive(settings: store.settings)
+                    }) {
+                        Image(systemName: "waveform.and.person.filled")
+                            .font(.title3)
+                            .foregroundColor(store.settings.scrollMode == .voice ? AppTheme.accent : .white)
+                            .frame(width: 46, height: 46)
+                            .background(Color.black.opacity(0.65), in: Circle())
+                            .overlay(
+                                Circle().stroke(store.settings.scrollMode == .voice ? AppTheme.accent : Color.clear, lineWidth: 1.5)
+                            )
+                    }
+                    
+                    // 实时麦克风音量条
+                    VStack(spacing: 4) {
+                        Text(engine.statusMessage == "就绪" ? "iPhone 麦克风" : engine.statusMessage)
+                            .font(.caption)
+                            .foregroundColor(.white)
+                            .lineLimit(1)
+                        GeometryReader { barGeo in
+                            ZStack(alignment: .leading) {
+                                Capsule().fill(Color.white.opacity(0.28))
+                                Capsule()
+                                    .fill(AppTheme.micGreen)
+                                    .frame(width: max(8, barGeo.size.width * CGFloat(engine.micLevel)))
+                                    .animation(.linear(duration: 0.08), value: engine.micLevel)
+                            }
+                        }
+                        .frame(height: 6)
+                    }
+                    .frame(maxWidth: .infinity)
+                    
+                    Button(action: {
+                        engine.flipCamera()
+                        store.settings.isFrontCamera = engine.isFrontCamera
+                    }) {
+                        Image(systemName: "arrow.triangle.2.circlepath")
+                            .font(.title3)
+                            .foregroundColor(.white)
+                            .frame(width: 46, height: 46)
+                            .background(Color.black.opacity(0.65), in: Circle())
+                    }
                 }
+                .padding(.horizontal, 16)
+                
+                // 第二行：滚动速度滑块胶囊（慢走 -> 奔跑）
+                HStack(spacing: 12) {
+                    Image(systemName: "figure.walk")
+                        .foregroundColor(.white)
+                    Slider(value: $store.settings.fixedSpeed, in: 15...150, step: 5) { _ in
+                        engine.updateSpeedLive(settings: store.settings)
+                    }
+                    .tint(AppTheme.accent)
+                    Image(systemName: "figure.run")
+                        .foregroundColor(.white)
+                }
+                .padding(.horizontal, 18)
+                .padding(.vertical, 12)
+                .background(Color.black.opacity(0.75), in: Capsule())
+                .padding(.horizontal, 16)
+                
+                // 第三行：底部功能胶囊 + 醒目琥珀色主按钮（上线/录制/录音）
+                HStack(spacing: 10) {
+                    dockIconButton("camera") { showSettings = true }
+                    dockIconButton("mic") {
+                        if store.settings.studioMode == .live {
+                            showLiveConfig = true
+                        } else {
+                            showSettings = true
+                        }
+                    }
+                    dockIconButton("clock") {
+                        let cycle = [0, 3, 5, 10]
+                        if let idx = cycle.firstIndex(of: store.settings.countdownSeconds) {
+                            store.settings.countdownSeconds = cycle[(idx + 1) % cycle.count]
+                        } else {
+                            store.settings.countdownSeconds = 3
+                        }
+                        engine.statusMessage = store.settings.countdownSeconds == 0 ? "倒计时关闭" : "倒计时 \(store.settings.countdownSeconds) 秒"
+                    }
+                    dockIconButton(isEditing ? "checkmark" : "square.and.pencil", highlighted: isEditing) {
+                        isEditing.toggle()
+                        if !isEditing {
+                            script.content = engine.scriptText
+                            store.updateScript(script)
+                        }
+                    }
+                    
+                    Button(action: { engine.triggerPrimaryAction(settings: store.settings) }) {
+                        Text(primaryActionTitle)
+                            .font(.headline.bold())
+                            .foregroundColor(isPrimaryActive ? .white : .black)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 48)
+                            .background(isPrimaryActive ? AppTheme.liveRed : AppTheme.accent, in: Capsule())
+                    }
+                }
+                .padding(8)
+                .background(Color.black.opacity(0.85), in: Capsule())
+                .overlay(Capsule().stroke(Color.white.opacity(0.12), lineWidth: 1))
+                .padding(.horizontal, 16)
             }
-            
-            // 横竖屏一键切换
-            Button(action: toggleOrientation) {
-                Image(systemName: "rotate.right.fill")
-                    .font(.title3)
-                    .padding(8)
-                    .background(Color.black.opacity(0.5))
-                    .foregroundColor(.white)
-                    .clipShape(Circle())
-            }
-            
-            // 样式与速度设置
-            Button(action: { showSettings = true }) {
-                Image(systemName: "slider.horizontal.3")
-                    .font(.title3)
-                    .padding(8)
-                    .background(Color.black.opacity(0.5))
-                    .foregroundColor(.white)
-                    .clipShape(Circle())
-            }
+            .padding(.bottom, isLandscape ? 8 : 20)
         }
     }
     
-    // MARK: - 提词显示与实时编辑区
+    // MARK: - 纯 Teleprompter 全屏提词界面（复刻 IMG_6913.PNG）
+    private func pureTeleprompterLayout(geo: GeometryProxy) -> some View {
+        ZStack(alignment: .bottom) {
+            VStack(spacing: 0) {
+                HStack {
+                    Button(action: { dismiss() }) {
+                        Image(systemName: "chevron.left")
+                            .font(.title3.bold())
+                            .foregroundColor(.white)
+                            .frame(width: 44, height: 44)
+                            .background(Color.white.opacity(0.12), in: Circle())
+                    }
+                    Spacer()
+                    Button(action: { withAnimation { showModeMenu.toggle() } }) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "arrow.2.squarepath")
+                            Text("切换模式").font(.subheadline.bold())
+                        }
+                        .foregroundColor(.black)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                        .background(AppTheme.accent, in: Capsule())
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+                
+                prompterTextBox(height: geo.size.height - 210, bgOpacity: 0)
+                    .padding(.horizontal, 12)
+                
+                Spacer()
+            }
+            
+            // 底部毛玻璃控制卡片（复刻 IMG_6913.PNG）
+            VStack(spacing: 14) {
+                HStack(spacing: 24) {
+                    ForEach(ScrollMode.allCases) { mode in
+                        Button(action: {
+                            store.settings.scrollMode = mode
+                            engine.updateSpeedLive(settings: store.settings)
+                        }) {
+                            Text(mode.rawValue)
+                                .font(.subheadline.bold())
+                                .foregroundColor(store.settings.scrollMode == mode ? AppTheme.accent : .white.opacity(0.65))
+                        }
+                    }
+                }
+                
+                HStack(spacing: 18) {
+                    dockIconButton(isEditing ? "checkmark" : "square.and.pencil", highlighted: isEditing) {
+                        isEditing.toggle()
+                        if !isEditing {
+                            script.content = engine.scriptText
+                            store.updateScript(script)
+                        }
+                    }
+                    Button(action: { showSettings = true }) {
+                        Text("大小")
+                            .font(.caption.bold())
+                            .foregroundColor(.white)
+                            .frame(width: 42, height: 42)
+                            .background(Color.white.opacity(0.12), in: Circle())
+                    }
+                    
+                    Spacer()
+                    
+                    Button(action: { engine.resetProgress() }) {
+                        Image(systemName: "backward.end.fill").font(.title3).foregroundColor(.white)
+                    }
+                    Button(action: { engine.toggleScrolling(settings: store.settings) }) {
+                        Image(systemName: engine.isScrolling ? "pause.fill" : "play.fill")
+                            .font(.title)
+                            .foregroundColor(.white)
+                    }
+                    Button(action: {
+                        engine.currentLineIndex = min(max(0, engine.scriptLines.count - 1), engine.currentLineIndex + 1)
+                    }) {
+                        Image(systemName: "forward.end.fill").font(.title3).foregroundColor(.white)
+                    }
+                    
+                    Spacer()
+                    
+                    dockIconButton("mic", highlighted: store.settings.scrollMode == .voice) {
+                        store.settings.scrollMode = .voice
+                    }
+                    dockIconButton("gearshape") { showSettings = true }
+                }
+            }
+            .padding(16)
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 26))
+            .overlay(RoundedRectangle(cornerRadius: 26).stroke(Color.white.opacity(0.14), lineWidth: 1))
+            .padding(.horizontal, 14)
+            .padding(.bottom, 16)
+        }
+    }
+    
+    // MARK: - 提词文本区
     @ViewBuilder
-    private func prompterArea(isLandscape: Bool, totalHeight: CGFloat) -> some View {
-        let boxHeight: CGFloat = store.settings.isCameraMode
-            ? (isLandscape ? totalHeight * 0.45 : totalHeight * 0.34)
-            : (totalHeight * 0.72)
-        
-        let bgColor = store.settings.isCameraMode
-            ? Color(hex: store.settings.bgColorHex).opacity(store.settings.bgOpacity)
-            : Color.clear
-        
+    private func prompterTextBox(height: CGFloat, bgOpacity: Double) -> some View {
         if isEditing {
             TextEditor(text: $engine.scriptText)
                 .font(.system(size: 18))
                 .scrollContentBackground(.hidden)
-                .background(Color.black.opacity(0.8))
+                .background(Color.black.opacity(0.82))
                 .foregroundColor(.white)
-                .cornerRadius(12)
-                .frame(height: boxHeight)
+                .cornerRadius(16)
+                .frame(height: height)
         } else {
             ZStack {
                 if store.settings.scrollMode == .voice {
-                    // 声音跟随模式（按行高亮滚动）
                     ScrollViewReader { proxy in
                         ScrollView(.vertical, showsIndicators: false) {
-                            VStack(alignment: .leading, spacing: 14) {
+                            VStack(alignment: .center, spacing: 14) {
                                 ForEach(Array(engine.scriptLines.enumerated()), id: \.offset) { index, line in
                                     Text(line)
-                                        .font(.system(size: store.settings.fontSize, weight: index == engine.currentLineIndex ? .bold : .regular))
-                                        .foregroundColor(index == engine.currentLineIndex ? Color(hex: store.settings.highlightColorHex) : Color(hex: store.settings.textColorHex).opacity(0.75))
-                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .font(.system(size: store.settings.fontSize, weight: index == engine.currentLineIndex ? .bold : .medium))
+                                        .multilineTextAlignment(.center)
+                                        .foregroundColor(
+                                            index < engine.currentLineIndex
+                                                ? Color.white.opacity(0.42)
+                                                : (index == engine.currentLineIndex ? Color(hex: store.settings.highlightColorHex) : Color(hex: store.settings.textColorHex))
+                                        )
+                                        .frame(maxWidth: .infinity)
                                         .id(index)
-                                        .onTapGesture {
-                                            engine.currentLineIndex = index
-                                        }
+                                        .onTapGesture { engine.currentLineIndex = index }
                                 }
                             }
-                            .padding()
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 24)
                         }
-                        .onChange(of: engine.currentLineIndex) { newIndex in
+                        .onChange(of: engine.currentLineIndex) { newIdx in
                             withAnimation(.easeInOut(duration: 0.3)) {
-                                proxy.scrollTo(newIndex, anchor: .center)
+                                proxy.scrollTo(newIdx, anchor: .center)
                             }
                         }
                     }
                 } else {
-                    // 固定速度 / WPM 平滑像素滚动模式（支持手势微调）
-                    GeometryReader { innerGeo in
+                    GeometryReader { inner in
                         Text(engine.scriptText)
-                            .font(.system(size: store.settings.fontSize, weight: .medium))
+                            .font(.system(size: store.settings.fontSize, weight: .semibold))
+                            .multilineTextAlignment(.center)
                             .foregroundColor(Color(hex: store.settings.textColorHex))
                             .lineSpacing(10)
-                            .frame(width: innerGeo.size.width - 24, alignment: .leading)
+                            .frame(width: inner.size.width - 24)
                             .padding(12)
-                            .offset(y: (innerGeo.size.height * 0.35) - engine.scrollOffset)
+                            .offset(y: (inner.size.height * 0.3) - engine.scrollOffset)
                     }
                     .clipped()
                     .gesture(
-                        DragGesture()
-                            .onChanged { value in
-                                engine.scrollOffset = max(0, engine.scrollOffset - value.translation.height * 0.15)
-                            }
+                        DragGesture().onChanged { val in
+                            engine.scrollOffset = max(0, engine.scrollOffset - val.translation.height * 0.18)
+                        }
                     )
                 }
             }
-            .frame(height: boxHeight)
-            .background(bgColor)
-            .cornerRadius(12)
+            .frame(height: height)
+            .background(Color(hex: store.settings.bgColorHex).opacity(bgOpacity))
+            .cornerRadius(16)
+            .scaleEffect(x: store.settings.mirrorText ? -1 : 1, y: 1)
         }
     }
     
-    // MARK: - 底部控制栏
-    private func bottomControls(isLandscape: Bool) -> some View {
-        VStack(spacing: isLandscape ? 8 : 14) {
-            // 状态与当前模式标签
-            HStack {
-                Text(engine.statusMessage)
-                    .font(.caption)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
-                    .background(Color.black.opacity(0.5))
-                    .foregroundColor(.white)
-                    .cornerRadius(8)
-                
-                Text(modeBadgeText)
-                    .font(.caption)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
-                    .background(Color.blue.opacity(0.75))
-                    .foregroundColor(.white)
-                    .cornerRadius(8)
-            }
-            
-            HStack(spacing: 42) {
-                // 实时改稿
+    // MARK: - 下拉模式菜单（复刻 IMG_6915.PNG）
+    private var modeDropdownMenu: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ForEach(StudioMode.allCases) { mode in
                 Button(action: {
-                    isEditing.toggle()
-                    if !isEditing {
-                        script.content = engine.scriptText
-                        store.updateScript(script)
-                    }
+                    store.settings.studioMode = mode
+                    withAnimation { showModeMenu = false }
                 }) {
-                    VStack(spacing: 4) {
-                        Image(systemName: isEditing ? "checkmark.circle.fill" : "pencil.circle.fill")
-                            .font(.system(size: 30))
-                        Text(isEditing ? "保存" : "改稿").font(.caption2)
+                    HStack(spacing: 12) {
+                        Image(systemName: "checkmark")
+                            .font(.subheadline.bold())
+                            .opacity(store.settings.studioMode == mode ? 1 : 0)
+                            .foregroundColor(.white)
+                        Image(systemName: mode.iconName)
+                            .font(.body)
+                            .frame(width: 24)
+                            .foregroundColor(.white)
+                        Text(mode.rawValue)
+                            .font(.body.weight(.medium))
+                            .foregroundColor(.white)
+                        Spacer()
                     }
-                    .foregroundColor(.white)
-                }
-                
-                // 主控按钮（录像模式为红点，纯提词模式为播放/暂停）
-                Button(action: { engine.toggleStartStop(settings: store.settings) }) {
-                    if store.settings.isCameraMode {
-                        ZStack {
-                            Circle()
-                                .stroke(Color.white, lineWidth: 4)
-                                .frame(width: 68, height: 68)
-                            Circle()
-                                .fill(engine.isRecording ? Color.red : Color.white)
-                                .frame(width: engine.isRecording ? 30 : 54, height: engine.isRecording ? 30 : 54)
-                                .cornerRadius(engine.isRecording ? 8 : 27)
-                        }
-                    } else {
-                        Image(systemName: engine.isRunning ? "pause.circle.fill" : "play.circle.fill")
-                            .font(.system(size: 64))
-                            .foregroundColor(.yellow)
-                    }
-                }
-                
-                // 重置回开头
-                Button(action: { engine.resetProgress() }) {
-                    VStack(spacing: 4) {
-                        Image(systemName: "arrow.counterclockwise.circle.fill")
-                            .font(.system(size: 30))
-                        Text("重头").font(.caption2)
-                    }
-                    .foregroundColor(.white)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
                 }
             }
         }
+        .frame(width: 220)
+        .padding(.vertical, 8)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 22))
+        .overlay(RoundedRectangle(cornerRadius: 22).stroke(Color.white.opacity(0.15), lineWidth: 1))
+        .shadow(color: .black.opacity(0.45), radius: 16, y: 8)
     }
     
-    private var modeBadgeText: String {
-        switch store.settings.scrollMode {
-        case .voice: return "声音跟随"
-        case .fixedSpeed: return "固定速度 \(Int(store.settings.fixedSpeed))"
-        case .wpm: return "\(Int(store.settings.wordsPerMinute)) 字/分"
+    private func dockIconButton(_ icon: String, highlighted: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 17, weight: .medium))
+                .foregroundColor(highlighted ? AppTheme.accent : .white)
+                .frame(width: 42, height: 42)
+                .background(Color.white.opacity(0.12), in: Circle())
         }
     }
     
-    // MARK: - 编程切换横竖屏（iOS 16+）
+    private var isPrimaryActive: Bool {
+        engine.isRecording || engine.isLiveStreaming || engine.liveState == .connecting
+    }
+    
+    private var primaryActionTitle: String {
+        switch store.settings.studioMode {
+        case .live: return isPrimaryActive ? "下播" : "上线"
+        case .video: return isPrimaryActive ? "停止" : "录制"
+        case .audio: return isPrimaryActive ? "停止" : "录音"
+        case .teleprompter: return engine.isScrolling ? "暂停" : "开始"
+        }
+    }
+    
+    private func syncCameraForCurrentMode() {
+        if store.settings.studioMode == .video || store.settings.studioMode == .live {
+            engine.startCamera(front: store.settings.isFrontCamera)
+        } else {
+            engine.stopCamera()
+        }
+    }
+    
+    private func formatElapsed(_ sec: Int) -> String {
+        String(format: "%02d:%02d", sec / 60, sec % 60)
+    }
+    
     private func toggleOrientation() {
         guard let windowScene = UIApplication.shared.connectedScenes.first as? UIWindowScene else { return }
         let currentlyLandscape = windowScene.interfaceOrientation.isLandscape
         let targetMask: UIInterfaceOrientationMask = currentlyLandscape ? .portrait : .landscapeRight
         AppDelegate.orientationLock = targetMask
         windowScene.requestGeometryUpdate(.iOS(interfaceOrientations: targetMask)) { _ in }
-        // 短暂延迟后恢复允许重力感应自适应
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
-            AppDelegate.orientationLock = .allButUpsideDown
+        if !store.settings.isOrientationLocked {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                AppDelegate.orientationLock = .allButUpsideDown
+            }
         }
     }
 }
 
-// MARK: - 样式、颜色、速度、倒计时设置面板
+// MARK: - 综合设置弹窗
 struct PromptSettingsSheet: View {
     @EnvironmentObject var store: ScriptStore
     @Environment(\.dismiss) var dismiss
+    let initialSection: SettingsFocusSection
     
     var body: some View {
         NavigationStack {
             Form {
-                Section("滚动模式") {
-                    Picker("驱动方式", selection: $store.settings.scrollMode) {
-                        ForEach(ScrollMode.allCases) { mode in
-                            Text(mode.rawValue).tag(mode)
+                if initialSection == .all || initialSection == .scroll {
+                    Section("滚动驱动与语速") {
+                        Picker("模式", selection: $store.settings.scrollMode) {
+                            ForEach(ScrollMode.allCases) { m in Text(m.rawValue).tag(m) }
                         }
-                    }
-                    .pickerStyle(.segmented)
-                    
-                    if store.settings.scrollMode == .fixedSpeed {
-                        VStack(alignment: .leading) {
-                            Text("固定滚动速度: \(Int(store.settings.fixedSpeed))")
-                            Slider(value: $store.settings.fixedSpeed, in: 15...150, step: 5)
+                        .pickerStyle(.segmented)
+                        
+                        if store.settings.scrollMode == .fixedSpeed {
+                            VStack(alignment: .leading) {
+                                Text("固定速度: \(Int(store.settings.fixedSpeed))")
+                                Slider(value: $store.settings.fixedSpeed, in: 15...150, step: 5).tint(AppTheme.accent)
+                            }
+                        } else if store.settings.scrollMode == .wpm {
+                            VStack(alignment: .leading) {
+                                Text("每分钟字数 (WPM): \(Int(store.settings.wordsPerMinute)) 字/分")
+                                Slider(value: $store.settings.wordsPerMinute, in: 80...360, step: 10).tint(AppTheme.accent)
+                            }
+                        } else {
+                            Text("VoiceGlide 会实时监听你的语音并自动推进台词。")
+                                .font(.caption).foregroundColor(.secondary)
                         }
-                    } else if store.settings.scrollMode == .wpm {
-                        VStack(alignment: .leading) {
-                            Text("每分钟字数 (WPM): \(Int(store.settings.wordsPerMinute)) 字/分")
-                            Slider(value: $store.settings.wordsPerMinute, in: 80...360, step: 10)
-                        }
-                    } else {
-                        Text("离线语音识别会实时跟随你的口播进度自动滚动。")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
                     }
                 }
                 
-                Section("可视倒计时") {
-                    Picker("开始前倒计时", selection: $store.settings.countdownSeconds) {
-                        Text("无").tag(0)
-                        Text("3 秒").tag(3)
-                        Text("5 秒").tag(5)
-                        Text("10 秒").tag(10)
+                if initialSection == .all || initialSection == .text {
+                    Section("文本与镜像") {
+                        VStack(alignment: .leading) {
+                            Text("字体大小: \(Int(store.settings.fontSize)) pt")
+                            Slider(value: $store.settings.fontSize, in: 16...54, step: 1).tint(AppTheme.accent)
+                        }
+                        Toggle("镜像翻转文字（适配专业分光镜提词器）", isOn: $store.settings.mirrorText)
+                            .tint(AppTheme.accent)
                     }
-                    .pickerStyle(.segmented)
                 }
                 
-                Section("字体与颜色") {
-                    VStack(alignment: .leading) {
-                        Text("字体大小: \(Int(store.settings.fontSize)) pt")
-                        Slider(value: $store.settings.fontSize, in: 16...48, step: 1)
-                    }
-                    
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("字体颜色")
-                        HStack(spacing: 14) {
-                            ForEach(ColorPreset.textPresets) { preset in
-                                Circle()
-                                    .fill(preset.color)
-                                    .frame(width: 28, height: 28)
-                                    .overlay(Circle().stroke(Color.gray, lineWidth: 1))
-                                    .overlay(
-                                        store.settings.textColorHex == preset.hex
-                                            ? Image(systemName: "checkmark").font(.caption).foregroundColor(preset.hex == "#FFFFFF" ? .black : .white)
-                                            : nil
-                                    )
-                                    .onTapGesture { store.settings.textColorHex = preset.hex }
+                if initialSection == .all || initialSection == .color {
+                    Section("颜色与透明度") {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("字体颜色")
+                            HStack(spacing: 14) {
+                                ForEach(ColorPreset.textPresets) { p in
+                                    Circle().fill(p.color).frame(width: 28, height: 28)
+                                        .overlay(Circle().stroke(Color.gray, lineWidth: 1))
+                                        .overlay(store.settings.textColorHex == p.hex ? Image(systemName: "checkmark").font(.caption).foregroundColor(p.hex == "#FFFFFF" ? .black : .white) : nil)
+                                        .onTapGesture { store.settings.textColorHex = p.hex }
+                                }
                             }
                         }
-                    }
-                    
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("背景颜色")
-                        HStack(spacing: 14) {
-                            ForEach(ColorPreset.bgPresets) { preset in
-                                Circle()
-                                    .fill(preset.color)
-                                    .frame(width: 28, height: 28)
-                                    .overlay(Circle().stroke(Color.gray, lineWidth: 1))
-                                    .overlay(
-                                        store.settings.bgColorHex == preset.hex
-                                            ? Image(systemName: "checkmark").font(.caption).foregroundColor(preset.hex == "#FFFFFF" ? .black : .white)
-                                            : nil
-                                    )
-                                    .onTapGesture { store.settings.bgColorHex = preset.hex }
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("背景颜色")
+                            HStack(spacing: 14) {
+                                ForEach(ColorPreset.bgPresets) { p in
+                                    Circle().fill(p.color).frame(width: 28, height: 28)
+                                        .overlay(Circle().stroke(Color.gray, lineWidth: 1))
+                                        .overlay(store.settings.bgColorHex == p.hex ? Image(systemName: "checkmark").font(.caption).foregroundColor(p.hex == "#FFFFFF" ? .black : .white) : nil)
+                                        .onTapGesture { store.settings.bgColorHex = p.hex }
+                                }
                             }
                         }
+                        VStack(alignment: .leading) {
+                            Text("背景透明度: \(Int(store.settings.bgOpacity * 100))%")
+                            Slider(value: $store.settings.bgOpacity, in: 0.0...1.0, step: 0.05).tint(AppTheme.accent)
+                        }
                     }
-                    
-                    VStack(alignment: .leading) {
-                        Text("提词框背景透明度: \(Int(store.settings.bgOpacity * 100))%")
-                        Slider(value: $store.settings.bgOpacity, in: 0.1...1.0, step: 0.05)
+                }
+                
+                if initialSection == .all {
+                    Section("直播平台切换") {
+                        Picker("当前直播平台", selection: $store.settings.selectedLivePlatform) {
+                            ForEach(LivePlatform.allCases) { p in Text(p.rawValue).tag(p) }
+                        }
                     }
                 }
             }
             .navigationTitle("提词器设置")
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { dismiss() }
+                    Button("完成") { dismiss() }.foregroundColor(AppTheme.accent)
                 }
             }
         }
