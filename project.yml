@@ -20,8 +20,8 @@ targets:
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES
-        MARKETING_VERSION: "8.0.0"
-        CURRENT_PROJECT_VERSION: "8"
+        MARKETING_VERSION: "8.1.0"
+        CURRENT_PROJECT_VERSION: "9"
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_NSCameraUsageDescription: "用于前置与后置摄像头录像、自然美颜预览、实时换脸、拍照提取文字及直播推流"
         INFOPLIST_KEY_NSMicrophoneUsageDescription: "用于录像收音、实时变声、录音、直播推流及语音跟随提词"
