@@ -306,18 +306,16 @@ class TeleprompterEngine: NSObject, ObservableObject {
         
         if settings.studioMode == .video {
             if isRecording {
-                pauseCurrentVideoSegment()
-            } else {
-                // 仅在第一段且开启倒计时时倒计时；续拍分段直接开拍更顺手
-                if recordedSegments.isEmpty && settings.countdownSeconds > 0 {
-                    startCountdown(seconds: settings.countdownSeconds) { [weak self] in
-                        self?.startNewVideoSegment(tier: settings.performanceTier)
-                        self?.startScrollingOnly(settings: settings)
-                    }
-                } else {
-                    startNewVideoSegment(tier: settings.performanceTier)
-                    startScrollingOnly(settings: settings)
+                // 连续拍摄：再次点击 = 停止并保存到相册
+                stopContinuousAndSave()
+            } else if settings.countdownSeconds > 0 {
+                startCountdown(seconds: settings.countdownSeconds) { [weak self] in
+                    self?.startNewVideoSegment(tier: settings.performanceTier)
+                    self?.startScrollingOnly(settings: settings)
                 }
+            } else {
+                startNewVideoSegment(tier: settings.performanceTier)
+                startScrollingOnly(settings: settings)
             }
             return
         }
@@ -380,7 +378,7 @@ class TeleprompterEngine: NSObject, ObservableObject {
         DispatchQueue.main.async {
             self.isRecording = true
             self.currentSegmentDuration = 0
-            self.statusMessage = "第 \(self.recordedSegments.count + 1) 段录制中..."
+            self.statusMessage = "录制中，再次点击停止并保存"
             self.segmentTickTimer?.invalidate()
             self.segmentTickTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
                 guard let self = self, let start = self.segmentStartTime else { return }
@@ -430,6 +428,47 @@ class TeleprompterEngine: NSObject, ObservableObject {
         }
     }
     
+    /// 连续拍摄：停止并保存为一个完整视频（分段拍摄已移除）
+    func stopContinuousAndSave() {
+        stopScrollingOnly()
+        segmentTickTimer?.invalidate(); segmentTickTimer = nil
+
+        writerLock.lock()
+        guard let writer = assetWriter else {
+            writerLock.unlock()
+            DispatchQueue.main.async { self.isRecording = false; self.currentSegmentDuration = 0 }
+            return
+        }
+        let url = currentSegmentURL
+        videoWriterInput?.markAsFinished(); audioWriterInput?.markAsFinished()
+        assetWriter = nil; videoWriterInput = nil; pixelBufferAdaptor = nil; audioWriterInput = nil
+        isWritingSessionStarted = false; currentSegmentURL = nil; segmentStartTime = nil
+        writerLock.unlock()
+
+        DispatchQueue.main.async {
+            self.isRecording = false
+            self.statusMessage = "正在保存视频..."
+        }
+
+        writer.finishWriting { [weak self] in
+            guard let self = self else { return }
+            guard let url = url, FileManager.default.fileExists(atPath: url.path) else {
+                DispatchQueue.main.async {
+                    self.currentSegmentDuration = 0
+                    self.statusMessage = "录制失败：文件未生成"
+                }
+                return
+            }
+            self.saveVideoToPhotos(url: url) { ok in
+                try? FileManager.default.removeItem(at: url)
+                DispatchQueue.main.async {
+                    self.currentSegmentDuration = 0
+                    self.statusMessage = ok ? "视频已保存到相册" : "保存失败，请检查相册权限"
+                }
+            }
+        }
+    }
+
     /// 撤回上一段
     func undoLastSegment() {
         guard !isRecording, let last = recordedSegments.popLast() else { return }
@@ -559,7 +598,7 @@ class TeleprompterEngine: NSObject, ObservableObject {
                 statusMessage = "录音已保存"
                 isRecording = false
             } else {
-                pauseCurrentVideoSegment()
+                stopContinuousAndSave()
             }
         }
         if isLiveStreaming || liveState == .connecting { rtmpStreamer.stop(); statusMessage = "直播已结束" }

@@ -434,40 +434,22 @@ struct TeleprompterView: View {
     
     // MARK: - 5. 底部控制栏（全新集成：分段进度条 + 暂停/继续 + 撤回 + 重拍 + 完成合成）
     private var unifiedBottomBar: some View {
-        let hasSegments = (store.settings.studioMode == .video && (!engine.recordedSegments.isEmpty || engine.isRecording))
+        let isRecordingVideo = (store.settings.studioMode == .video && engine.isRecording)
         
         return VStack(spacing: 8) {
-            // 分段拍摄进度条与时长（仅在录像分段时出现）
-            if hasSegments {
-                VStack(spacing: 4) {
-                    HStack {
-                        Text("已拍 \(engine.recordedSegments.count) 段")
-                            .font(.caption2.weight(.semibold)).foregroundColor(AppTheme.accent)
-                        Spacer()
-                        Text(formatDuration(engine.totalRecordedDuration))
-                            .font(.caption2.monospacedDigit().weight(.bold)).foregroundColor(.white)
-                    }
-                    .padding(.horizontal, 6)
-                    
-                    // 分段胶囊可视化进度条
-                    HStack(spacing: 3) {
-                        ForEach(engine.recordedSegments) { seg in
-                            Capsule()
-                                .fill(AppTheme.accent)
-                                .frame(height: 5)
-                                .frame(maxWidth: .infinity)
-                        }
-                        if engine.isRecording {
-                            Capsule()
-                                .fill(AppTheme.liveRed)
-                                .frame(height: 5)
-                                .frame(maxWidth: .infinity)
-                        }
-                    }
-                    .padding(.horizontal, 6)
+            // 连续拍摄：只显示「录制中 + 时长」的简洁状态
+            if isRecordingVideo {
+                HStack(spacing: 6) {
+                    Circle().fill(AppTheme.liveRed).frame(width: 7, height: 7)
+                    Text("录制中")
+                        .font(.caption2.weight(.bold)).foregroundColor(.white)
+                    Text(formatDuration(engine.currentSegmentDuration))
+                        .font(.caption2.monospacedDigit().weight(.bold)).foregroundColor(.white)
+                    Text("· 再点一次停止并保存")
+                        .font(.caption2).foregroundColor(.white.opacity(0.65))
                 }
-                .padding(.vertical, 6).padding(.horizontal, 8)
-                .background(Color.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 12))
+                .padding(.vertical, 6).padding(.horizontal, 10)
+                .background(Color.black.opacity(0.55), in: Capsule())
             } else if engine.isLiveStreaming {
                 Text("\(store.settings.selectedLivePlatform.rawValue) 直播中 · \(formatElapsed(engine.liveElapsedSeconds)) · \(Int(engine.liveBitrateKbps)) kbps")
                     .font(.caption2.monospacedDigit()).foregroundColor(.white)
@@ -607,7 +589,7 @@ struct TeleprompterView: View {
     private var primaryActionTitle: String {
         switch store.settings.studioMode {
         case .live: return isPrimaryActive ? "结束直播" : "上线"
-        case .video: return isPrimaryActive ? "暂停" : "录制"
+        case .video: return isPrimaryActive ? "停止并保存" : "录制"
         case .audio: return isPrimaryActive ? "停止" : "录音"
         case .teleprompter: return engine.isScrolling ? "暂停" : "开始"
         }
