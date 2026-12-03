@@ -9,10 +9,11 @@ struct ScriptLibraryView: View {
     @State private var newFolderName = ""
     @State private var showingNewScriptSheet = false
     @State private var isImportingFile = false
+    @State private var showingOCRScanner = false
     @State private var importError: String? = nil
     
     private let gridColumns = [
-        GridItem(.adaptive(minimum: 108, maximum: 150), spacing: 14)
+        GridItem(.adaptive(minimum: 150, maximum: 200), spacing: 14)
     ]
     
     var filteredScripts: [ScriptItem] {
@@ -28,37 +29,52 @@ struct ScriptLibraryView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 22) {
-                    // 顶部标题与导入按钮
-                    HStack {
-                        Text("脚本")
-                            .font(.system(size: 34, weight: .bold))
-                            .foregroundColor(.white)
+                VStack(alignment: .leading, spacing: 20) {
+                    // 前卫大标题 + 拍照提字 / 导入 / 新建三联霓虹胶囊
+                    HStack(alignment: .center) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("STUDIO")
+                                .font(.system(size: 11, weight: .black, design: .monospaced))
+                                .foregroundColor(AppTheme.accent)
+                                .tracking(3)
+                            Text("我的脚本")
+                                .font(.system(size: 32, weight: .black))
+                                .foregroundColor(.white)
+                        }
                         Spacer()
-                        HStack(spacing: 14) {
+                        HStack(spacing: 10) {
+                            // 新增：拍照提字 (OCR)
+                            Button(action: { showingOCRScanner = true }) {
+                                Image(systemName: "camera.viewfinder")
+                                    .font(.system(size: 17, weight: .bold))
+                                    .foregroundColor(.black)
+                                    .frame(width: 38, height: 38)
+                                    .background(AppTheme.cyberCyan, in: Circle())
+                                    .shadow(color: AppTheme.cyberCyan.opacity(0.4), radius: 6)
+                            }
                             Button(action: { isImportingFile = true }) {
                                 Image(systemName: "doc.badge.plus")
-                                    .font(.system(size: 18, weight: .semibold))
-                                    .foregroundColor(AppTheme.accent)
+                                    .font(.system(size: 17, weight: .bold))
+                                    .foregroundColor(.white)
+                                    .frame(width: 38, height: 38)
+                                    .background(AppTheme.elevatedBg, in: Circle())
+                                    .overlay(Circle().stroke(AppTheme.border, lineWidth: 1))
                             }
                             Button(action: { showingNewScriptSheet = true }) {
                                 Image(systemName: "plus")
-                                    .font(.system(size: 18, weight: .bold))
-                                    .foregroundColor(.white)
+                                    .font(.system(size: 18, weight: .black))
+                                    .foregroundColor(.black)
+                                    .frame(width: 38, height: 38)
+                                    .background(AppTheme.accent, in: Circle())
+                                    .shadow(color: AppTheme.accent.opacity(0.4), radius: 6)
                             }
                         }
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 10)
-                        .background(AppTheme.cardBg, in: Capsule())
-                        .overlay(Capsule().stroke(AppTheme.border, lineWidth: 1))
                     }
                     
                     // 搜索栏
                     HStack(spacing: 10) {
-                        Image(systemName: "magnifyingglass")
-                            .foregroundColor(.gray)
-                        TextField("搜索", text: $searchText)
-                            .foregroundColor(.white)
+                        Image(systemName: "magnifyingglass").foregroundColor(AppTheme.accent)
+                        TextField("搜索脚本或关键词...", text: $searchText).foregroundColor(.white)
                         if !searchText.isEmpty {
                             Button(action: { searchText = "" }) {
                                 Image(systemName: "xmark.circle.fill").foregroundColor(.gray)
@@ -66,52 +82,44 @@ struct ScriptLibraryView: View {
                         }
                     }
                     .padding(.horizontal, 14)
-                    .padding(.vertical, 11)
-                    .background(AppTheme.elevatedBg, in: Capsule())
+                    .padding(.vertical, 12)
+                    .background(AppTheme.cardBg, in: RoundedRectangle(cornerRadius: 16))
+                    .overlay(RoundedRectangle(cornerRadius: 16).stroke(AppTheme.border, lineWidth: 1))
                     
-                    // 文件夹区块（可折叠）
-                    VStack(alignment: .leading, spacing: 12) {
+                    // 文件夹区
+                    VStack(alignment: .leading, spacing: 10) {
                         HStack {
                             Text("文件夹")
-                                .font(.title2.bold())
+                                .font(.headline.bold())
                                 .foregroundColor(.white)
                             Button(action: { showingNewFolderAlert = true }) {
-                                Image(systemName: "plus")
-                                    .font(.title3.bold())
+                                Image(systemName: "plus.circle.fill")
                                     .foregroundColor(AppTheme.accent)
                             }
                             Spacer()
                             Button(action: { withAnimation { isFoldersExpanded.toggle() } }) {
                                 Image(systemName: isFoldersExpanded ? "chevron.up" : "chevron.down")
-                                    .foregroundColor(AppTheme.accent)
+                                    .font(.caption.bold())
+                                    .foregroundColor(.gray)
                             }
                         }
                         
                         if isFoldersExpanded {
-                            if store.folders.isEmpty {
-                                Text("您还没有任何文件夹。点击 '+' 按钮添加新文件夹。")
-                                    .font(.subheadline)
-                                    .foregroundColor(.gray)
-                                    .padding(.vertical, 4)
-                            } else {
-                                ScrollView(.horizontal, showsIndicators: false) {
-                                    HStack(spacing: 10) {
-                                        folderChip(title: "全部", count: store.scripts.count, isSelected: selectedFolderId == nil) {
-                                            selectedFolderId = nil
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 10) {
+                                    folderChip(title: "全部", count: store.scripts.count, isSelected: selectedFolderId == nil) {
+                                        selectedFolderId = nil
+                                    }
+                                    ForEach(store.folders) { folder in
+                                        let count = store.scripts.filter { $0.folderId == folder.id }.count
+                                        folderChip(title: folder.name, count: count, isSelected: selectedFolderId == folder.id) {
+                                            selectedFolderId = folder.id
                                         }
-                                        ForEach(store.folders) { folder in
-                                            let count = store.scripts.filter { $0.folderId == folder.id }.count
-                                            folderChip(title: folder.name, count: count, isSelected: selectedFolderId == folder.id) {
-                                                selectedFolderId = folder.id
-                                            }
-                                            .contextMenu {
-                                                Button(role: .destructive) {
-                                                    if selectedFolderId == folder.id { selectedFolderId = nil }
-                                                    store.deleteFolder(folder)
-                                                } label: {
-                                                    Label("删除文件夹", systemImage: "trash")
-                                                }
-                                            }
+                                        .contextMenu {
+                                            Button(role: .destructive) {
+                                                if selectedFolderId == folder.id { selectedFolderId = nil }
+                                                store.deleteFolder(folder)
+                                            } label: { Label("删除文件夹", systemImage: "trash") }
                                         }
                                     }
                                 }
@@ -119,63 +127,54 @@ struct ScriptLibraryView: View {
                         }
                     }
                     
-                    // 脚本卡片网格区块（复刻截图卡片预览）
-                    VStack(alignment: .leading, spacing: 14) {
-                        HStack {
-                            Text("脚本")
-                                .font(.title2.bold())
-                                .foregroundColor(.white)
-                            Button(action: { showingNewScriptSheet = true }) {
-                                Image(systemName: "plus")
-                                    .font(.title3.bold())
-                                    .foregroundColor(AppTheme.accent)
-                            }
-                            Spacer()
-                            Text("\(filteredScripts.count) 篇")
-                                .font(.caption)
-                                .foregroundColor(.gray)
-                        }
-                        
-                        LazyVGrid(columns: gridColumns, spacing: 18) {
-                            ForEach(filteredScripts) { script in
-                                Button(action: {
-                                    store.activeScriptForStudio = script
-                                }) {
-                                    VStack(spacing: 8) {
-                                        ZStack(alignment: .topLeading) {
-                                            RoundedRectangle(cornerRadius: 18)
-                                                .fill(AppTheme.cardBg)
-                                                .overlay(
-                                                    RoundedRectangle(cornerRadius: 18)
-                                                        .stroke(AppTheme.border, lineWidth: 1)
-                                                )
-                                            Text(script.content)
-                                                .font(.system(size: 12))
-                                                .foregroundColor(.white.opacity(0.85))
-                                                .multilineTextAlignment(.leading)
-                                                .lineLimit(6)
-                                                .padding(12)
-                                        }
-                                        .frame(height: 124)
-                                        
-                                        Text(script.title)
-                                            .font(.subheadline.weight(.medium))
-                                            .foregroundColor(.white)
-                                            .lineLimit(1)
+                    // 脚本卡片网格（带字数与预计口播时长徽章）
+                    LazyVGrid(columns: gridColumns, spacing: 14) {
+                        ForEach(filteredScripts) { script in
+                            Button(action: { store.activeScriptForStudio = script }) {
+                                VStack(alignment: .leading, spacing: 10) {
+                                    HStack {
+                                        Text("\(script.characterCount)字")
+                                            .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                            .padding(.horizontal, 7)
+                                            .padding(.vertical, 3)
+                                            .background(AppTheme.accentSoft, in: Capsule())
+                                            .foregroundColor(AppTheme.accent)
+                                        Spacer()
+                                        Text(script.estimatedDurationText(wpm: store.settings.wordsPerMinute))
+                                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                            .foregroundColor(AppTheme.cyberCyan)
                                     }
+                                    
+                                    Text(script.title)
+                                        .font(.headline.bold())
+                                        .foregroundColor(.white)
+                                        .lineLimit(1)
+                                    
+                                    Text(script.content)
+                                        .font(.caption)
+                                        .foregroundColor(.white.opacity(0.65))
+                                        .multilineTextAlignment(.leading)
+                                        .lineLimit(4)
+                                    
+                                    Spacer(minLength: 0)
                                 }
-                                .contextMenu {
-                                    Button(role: .destructive) {
-                                        store.deleteScript(script)
-                                    } label: {
-                                        Label("删除脚本", systemImage: "trash")
-                                    }
+                                .padding(14)
+                                .frame(height: 156, alignment: .topLeading)
+                                .background(AppTheme.cardBg, in: RoundedRectangle(cornerRadius: 20))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 20)
+                                        .stroke(AppTheme.border, lineWidth: 1)
+                                )
+                            }
+                            .contextMenu {
+                                Button(role: .destructive) { store.deleteScript(script) } label: {
+                                    Label("删除脚本", systemImage: "trash")
                                 }
                             }
                         }
                     }
                     
-                    Spacer(minLength: 90)
+                    Spacer(minLength: 96)
                 }
                 .padding(.horizontal, 18)
                 .padding(.top, 12)
@@ -184,14 +183,18 @@ struct ScriptLibraryView: View {
             .alert("新建文件夹", isPresented: $showingNewFolderAlert) {
                 TextField("输入文件夹名称", text: $newFolderName)
                 Button("取消", role: .cancel) { newFolderName = "" }
-                Button("创建") {
-                    store.addFolder(name: newFolderName)
-                    newFolderName = ""
-                }
+                Button("创建") { store.addFolder(name: newFolderName); newFolderName = "" }
             }
             .sheet(isPresented: $showingNewScriptSheet) {
                 NewScriptSheet(folderId: selectedFolderId) { newItem in
                     store.activeScriptForStudio = newItem
+                }
+            }
+            .sheet(isPresented: $showingOCRScanner) {
+                OCRScannerView { text in
+                    let title = "拍照提字 " + Date().formatted(date: .omitted, time: .shortened)
+                    let item = store.addScript(title: title, content: text, folderId: selectedFolderId)
+                    store.activeScriptForStudio = item
                 }
             }
             .fileImporter(
@@ -207,33 +210,27 @@ struct ScriptLibraryView: View {
                         let title = url.deletingPathExtension().lastPathComponent
                         let item = store.addScript(title: title, content: text, folderId: selectedFolderId)
                         store.activeScriptForStudio = item
-                    } catch {
-                        importError = error.localizedDescription
-                    }
-                case .failure(let error):
-                    importError = error.localizedDescription
+                    } catch { importError = error.localizedDescription }
+                case .failure(let error): importError = error.localizedDescription
                 }
             }
             .alert("导入失败", isPresented: Binding(get: { importError != nil }, set: { if !$0 { importError = nil } })) {
                 Button("确定", role: .cancel) {}
-            } message: {
-                Text(importError ?? "")
-            }
+            } message: { Text(importError ?? "") }
         }
     }
     
     private func folderChip(title: String, count: Int, isSelected: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 6) {
-                Image(systemName: "folder.fill")
-                    .font(.caption)
-                Text("\(title) (\(count))")
-                    .font(.subheadline.weight(isSelected ? .semibold : .regular))
+                Image(systemName: "folder.fill").font(.caption2)
+                Text("\(title) (\(count))").font(.caption.bold())
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 8)
             .background(isSelected ? AppTheme.accent : AppTheme.cardBg, in: Capsule())
             .foregroundColor(isSelected ? .black : .white)
+            .overlay(Capsule().stroke(isSelected ? Color.clear : AppTheme.border, lineWidth: 1))
         }
     }
 }
@@ -250,29 +247,20 @@ struct NewScriptSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("标题") {
-                    TextField("例如：抖音口播脚本", text: $title)
-                }
-                Section("脚本正文") {
-                    TextEditor(text: $content)
-                        .frame(minHeight: 220)
-                }
+                Section("标题") { TextField("例如：口播脚本 01", text: $title) }
+                Section("脚本正文") { TextEditor(text: $content).frame(minHeight: 220) }
                 Section {
                     Button("从剪贴板粘贴") {
-                        if let str = UIPasteboard.general.string {
-                            content = str
-                        }
+                        if let str = UIPasteboard.general.string { content = str }
                     }
                     .foregroundColor(AppTheme.accent)
                 }
             }
             .navigationTitle("新建脚本")
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }
-                }
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("打开提词器") {
+                    Button("进入拍摄台") {
                         let item = store.addScript(title: title, content: content, folderId: folderId)
                         dismiss()
                         onCreated(item)

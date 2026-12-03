@@ -10,9 +10,9 @@ enum MainTab: Int, CaseIterable {
     var title: String {
         switch self {
         case .scripts: return "脚本"
-        case .record: return "录制"
-        case .hub: return "中心"
-        case .timer: return "可视计时器"
+        case .record: return "开拍"
+        case .hub: return "直播中心"
+        case .timer: return "计时器"
         case .settings: return "设置"
         }
     }
@@ -20,10 +20,10 @@ enum MainTab: Int, CaseIterable {
     var icon: String {
         switch self {
         case .scripts: return "doc.text.fill"
-        case .record: return "video"
-        case .hub: return "square.grid.2x2"
+        case .record: return "video.fill"
+        case .hub: return "dot.radiowaves.left.and.right"
         case .timer: return "timer"
-        case .settings: return "gearshape.fill"
+        case .settings: return "slider.horizontal.3"
         }
     }
 }
@@ -38,23 +38,17 @@ struct MainTabView: View {
             
             Group {
                 switch selectedTab {
-                case .scripts:
-                    ScriptLibraryView()
-                case .record:
-                    QuickRecordRedirectView(selectedTab: $selectedTab)
-                case .hub:
-                    HubCenterView()
-                case .timer:
-                    VisualTimerView()
-                case .settings:
-                    AppSettingsView()
+                case .scripts: ScriptLibraryView()
+                case .record: QuickRecordRedirectView(selectedTab: $selectedTab)
+                case .hub: HubCenterView()
+                case .timer: VisualTimerView()
+                case .settings: AppSettingsView()
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             
-            // 底部悬浮毛玻璃胶囊导航栏（复刻截图设计）
             floatingTabBar
-                .padding(.horizontal, 16)
+                .padding(.horizontal, 14)
                 .padding(.bottom, 8)
         }
         .fullScreenCover(item: $store.activeScriptForStudio) { script in
@@ -69,7 +63,6 @@ struct MainTabView: View {
                 let isSelected = (selectedTab == tab)
                 Button(action: {
                     if tab == .record {
-                        // 点击“录制”直接打开当前第一个脚本进入录制台
                         if let first = store.scripts.first {
                             store.settings.studioMode = .video
                             store.activeScriptForStudio = first
@@ -77,23 +70,25 @@ struct MainTabView: View {
                             selectedTab = .scripts
                         }
                     } else {
-                        withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) {
+                        withAnimation(.spring(response: 0.25, dampingFraction: 0.78)) {
                             selectedTab = tab
                         }
                     }
                 }) {
                     VStack(spacing: 4) {
                         Image(systemName: tab.icon)
-                            .font(.system(size: 19, weight: .medium))
+                            .font(.system(size: 18, weight: .bold))
                         Text(tab.title)
-                            .font(.system(size: 10, weight: isSelected ? .semibold : .regular))
+                            .font(.system(size: 10, weight: isSelected ? .heavy : .medium))
                             .lineLimit(1)
                     }
-                    .foregroundColor(isSelected ? AppTheme.accent : .white.opacity(0.85))
+                    .foregroundColor(isSelected ? .black : .white.opacity(0.8))
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 10)
                     .background(
-                        isSelected ? Capsule().fill(Color.white.opacity(0.12)) : nil
+                        isSelected
+                            ? Capsule().fill(AppTheme.accent).shadow(color: AppTheme.accent.opacity(0.45), radius: 8)
+                            : nil
                     )
                 }
             }
@@ -101,14 +96,12 @@ struct MainTabView: View {
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
         .background(.ultraThinMaterial, in: Capsule())
-        .overlay(Capsule().stroke(Color.white.opacity(0.12), lineWidth: 1))
-        .shadow(color: .black.opacity(0.5), radius: 14, y: 6)
+        .overlay(Capsule().stroke(Color.white.opacity(0.16), lineWidth: 1))
+        .shadow(color: .black.opacity(0.65), radius: 16, y: 8)
     }
 }
 
 struct QuickRecordRedirectView: View {
     @Binding var selectedTab: MainTab
-    var body: some View {
-        Color.clear.onAppear { selectedTab = .scripts }
-    }
+    var body: some View { Color.clear.onAppear { selectedTab = .scripts } }
 }

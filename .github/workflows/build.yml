@@ -1,4 +1,4 @@
-name: Build iOS IPA
+name: Build iOS IPA & Simulator
 
 on:
   push:
@@ -17,7 +17,8 @@ jobs:
           brew install xcodegen
           xcodegen generate
 
-      - name: 无签名编译 iOS App
+      # ================= 1. 真机包 (.ipa) =================
+      - name: 编译真机版 (iphoneos)
         run: |
           xcodebuild -project MyTeleprompter.xcodeproj \
             -scheme MyTeleprompter \
@@ -28,14 +29,36 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_IDENTITY=""
 
-      - name: 打包为 .ipa 文件
+      - name: 打包真机 .ipa 文件
         run: |
           mkdir -p Payload
           cp -r build/Build/Products/Release-iphoneos/MyTeleprompter.app Payload/
           zip -r MyTeleprompter.ipa Payload
 
-      - name: 上传安装包供下载
+      - name: 上传真机安装包
         uses: actions/upload-artifact@v4
         with:
           name: MyTeleprompter-IPA
           path: MyTeleprompter.ipa
+
+      # ================= 2. 模拟器包 (Appetize.io) =================
+      - name: 编译模拟器版 (iphonesimulator)
+        run: |
+          xcodebuild -project MyTeleprompter.xcodeproj \
+            -scheme MyTeleprompter \
+            -configuration Release \
+            -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath build-sim \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: 打包模拟器 .app.zip 文件
+        run: |
+          cd build-sim/Build/Products/Release-iphonesimulator
+          zip -r "$GITHUB_WORKSPACE/MyTeleprompter-Simulator.zip" MyTeleprompter.app
+
+      - name: 上传模拟器包
+        uses: actions/upload-artifact@v4
+        with:
+          name: MyTeleprompter-Simulator
+          path: MyTeleprompter-Simulator.zip

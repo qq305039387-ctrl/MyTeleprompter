@@ -1,22 +1,79 @@
 import SwiftUI
 import Combine
 
-// MARK: - 主题配色（复刻高级暗黑琥珀金风格）
+// MARK: - 前卫大胆视觉主题（暗夜黑曜石 + 酸性荧光绿 + 电光青 + 霓虹洋红）
 enum AppTheme {
-    static let bg = Color(hex: "#0D0D0F")
-    static let cardBg = Color(hex: "#1A1A1E")
-    static let elevatedBg = Color(hex: "#25252A")
-    static let accent = Color(hex: "#FF9F0A")
-    static let accentSoft = Color(hex: "#FF9F0A").opacity(0.18)
-    static let border = Color.white.opacity(0.08)
-    static let liveRed = Color(hex: "#FF3B30")
-    static let micGreen = Color(hex: "#30D158")
+    static let bg = Color(hex: "#07070A")
+    static let cardBg = Color(hex: "#13131A")
+    static let elevatedBg = Color(hex: "#1E1E28")
+    static let accent = Color(hex: "#CCFF00")       // 酸性荧光绿（主点亮色）
+    static let cyberCyan = Color(hex: "#00F0FF")    // 电光青（辅助点亮色）
+    static let neonPink = Color(hex: "#FF2A85")     // 霓虹洋红（美颜/直播点亮色）
+    static let accentSoft = Color(hex: "#CCFF00").opacity(0.16)
+    static let border = Color.white.opacity(0.10)
+    static let liveRed = Color(hex: "#FF2A5F")
+    static let micGreen = Color(hex: "#00FF88")
+    
+    static var heroGradient: LinearGradient {
+        LinearGradient(
+            colors: [Color(hex: "#CCFF00"), Color(hex: "#00F0FF")],
+            startPoint: .topLeading,
+            endPoint: .bottomTrailing
+        )
+    }
 }
 
-// MARK: - 工作模式（对应截图下拉菜单 4 种模式）
+// MARK: - 美颜预设与参数
+enum BeautyPreset: String, Codable, CaseIterable, Identifiable {
+    case original = "原图"
+    case natural = "自然"
+    case fresh = "清透"
+    case vibrant = "元气"
+    case liveWhite = "直播冷白"
+    case custom = "自定义"
+    
+    var id: String { rawValue }
+    
+    var defaultValues: (smooth: Double, whiten: Double, rosy: Double, slimFace: Double, bigEyes: Double) {
+        switch self {
+        case .original:  return (0.0, 0.0, 0.0, 0.0, 0.0)
+        case .natural:   return (0.35, 0.25, 0.20, 0.20, 0.15)
+        case .fresh:     return (0.50, 0.45, 0.15, 0.30, 0.25)
+        case .vibrant:   return (0.45, 0.35, 0.50, 0.25, 0.30)
+        case .liveWhite: return (0.65, 0.65, 0.25, 0.40, 0.35)
+        case .custom:    return (0.35, 0.25, 0.20, 0.20, 0.15)
+        }
+    }
+}
+
+struct BeautySettings: Codable, Equatable {
+    var preset: BeautyPreset = .natural
+    var smooth: Double = 0.35
+    var whiten: Double = 0.25
+    var rosy: Double = 0.20
+    var slimFace: Double = 0.20
+    var bigEyes: Double = 0.15
+    
+    var isEnabled: Bool {
+        smooth > 0.01 || whiten > 0.01 || rosy > 0.01 || slimFace > 0.01 || bigEyes > 0.01
+    }
+    
+    mutating func applyPreset(_ newPreset: BeautyPreset) {
+        preset = newPreset
+        guard newPreset != .custom else { return }
+        let v = newPreset.defaultValues
+        smooth = v.smooth
+        whiten = v.whiten
+        rosy = v.rosy
+        slimFace = v.slimFace
+        bigEyes = v.bigEyes
+    }
+}
+
+// MARK: - 工作模式
 enum StudioMode: String, Codable, CaseIterable, Identifiable {
     case video = "视频录制"
-    case teleprompter = "Teleprompter"
+    case teleprompter = "纯提词"
     case audio = "录音"
     case live = "直播"
     
@@ -24,9 +81,9 @@ enum StudioMode: String, Codable, CaseIterable, Identifiable {
     
     var iconName: String {
         switch self {
-        case .video: return "video"
+        case .video: return "video.fill"
         case .teleprompter: return "text.alignleft"
-        case .audio: return "mic"
+        case .audio: return "mic.fill"
         case .live: return "dot.radiowaves.left.and.right"
         }
     }
@@ -41,7 +98,7 @@ enum ScrollMode: String, Codable, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
-// MARK: - 直播平台（抖音、视频号、YouTube、TikTok、自定义）
+// MARK: - 直播平台
 enum LivePlatform: String, Codable, CaseIterable, Identifiable {
     case douyin = "抖音"
     case wechat = "视频号"
@@ -67,7 +124,7 @@ enum LivePlatform: String, Codable, CaseIterable, Identifiable {
         case .wechat: return "#07C160"
         case .youtube: return "#FF0000"
         case .tiktok: return "#25F4EE"
-        case .custom: return "#FF9F0A"
+        case .custom: return "#CCFF00"
         }
     }
     
@@ -101,14 +158,6 @@ struct LiveStreamConfig: Codable, Hashable {
     var platform: LivePlatform
     var serverURL: String
     var streamKey: String
-    
-    var fullURL: String {
-        let base = serverURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        let key = streamKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        if key.isEmpty { return base }
-        if base.hasSuffix("/") { return base + key }
-        return base + "/" + key
-    }
 }
 
 // MARK: - 文件夹与脚本模型
@@ -128,14 +177,24 @@ struct ScriptItem: Identifiable, Codable, Hashable {
     var characterCount: Int {
         content.filter { !$0.isWhitespace && !$0.isNewline }.count
     }
+    
+    /// 根据语速智能预估口播时长
+    func estimatedDurationText(wpm: Double) -> String {
+        let safeWpm = max(60, wpm)
+        let totalSec = Int((Double(characterCount) / safeWpm) * 60.0)
+        if totalSec < 60 {
+            return "约 \(max(1, totalSec))秒"
+        }
+        return "约 \(totalSec / 60)分\(totalSec % 60)秒"
+    }
 }
 
-// MARK: - 全局设置（自动本地持久化）
+// MARK: - 全局设置（自动持久化）
 struct PromptSettings: Codable {
     var studioMode: StudioMode = .video
     var fontSize: Double = 30
     var textColorHex: String = "#FFFFFF"
-    var highlightColorHex: String = "#FFD60A"
+    var highlightColorHex: String = "#CCFF00"
     var bgColorHex: String = "#000000"
     var bgOpacity: Double = 0.55
     var scrollMode: ScrollMode = .voice
@@ -145,6 +204,14 @@ struct PromptSettings: Codable {
     var isFrontCamera: Bool = true
     var isOrientationLocked: Bool = false
     var mirrorText: Bool = false
+    
+    // v5.0 新增实用拍摄辅助开关
+    var showCompositionGrid: Bool = false   // 九宫格构图辅助线
+    var showReadingGuide: Bool = true       // 提词阅读聚焦引导线
+    var showEyeContactDot: Bool = true      // 前置镜头眼神焦点提示
+    
+    // 美颜配置
+    var beauty: BeautySettings = BeautySettings()
     
     // 直播参数
     var selectedLivePlatform: LivePlatform = .douyin
@@ -189,16 +256,16 @@ struct ColorPreset: Identifiable {
     
     static let textPresets: [ColorPreset] = [
         ColorPreset(name: "纯白", hex: "#FFFFFF"),
+        ColorPreset(name: "荧光绿", hex: "#CCFF00"),
+        ColorPreset(name: "电光青", hex: "#00F0FF"),
         ColorPreset(name: "琥珀黄", hex: "#FFD60A"),
-        ColorPreset(name: "荧光绿", hex: "#30D158"),
-        ColorPreset(name: "天蓝", hex: "#64D2FF"),
-        ColorPreset(name: "珊瑚红", hex: "#FF453A"),
+        ColorPreset(name: "霓虹粉", hex: "#FF2A85"),
         ColorPreset(name: "纯黑", hex: "#000000")
     ]
     
     static let bgPresets: [ColorPreset] = [
-        ColorPreset(name: "纯黑", hex: "#000000"),
-        ColorPreset(name: "深炭灰", hex: "#1C1C1E"),
+        ColorPreset(name: "黑曜石", hex: "#000000"),
+        ColorPreset(name: "深炭灰", hex: "#16161D"),
         ColorPreset(name: "午夜蓝", hex: "#0A192F"),
         ColorPreset(name: "深墨绿", hex: "#0B2B26"),
         ColorPreset(name: "纯白", hex: "#FFFFFF")
@@ -212,9 +279,9 @@ class ScriptStore: ObservableObject {
     @Published var settings: PromptSettings = PromptSettings() { didSet { saveSettings() } }
     @Published var activeScriptForStudio: ScriptItem? = nil
     
-    private let foldersKey = "tp_folders_v3"
-    private let scriptsKey = "tp_scripts_v3"
-    private let settingsKey = "tp_settings_v3"
+    private let foldersKey = "tp_folders_v5"
+    private let scriptsKey = "tp_scripts_v5"
+    private let settingsKey = "tp_settings_v5"
     
     init() {
         loadData()
@@ -222,13 +289,12 @@ class ScriptStore: ObservableObject {
             scripts = [
                 ScriptItem(
                     folderId: nil,
-                    title: "演示脚本",
+                    title: "v5.0 潮酷暗夜演示",
                     content: """
-                    大家好，欢迎来到今天的直播与口播演示。
-                    你可以在右上角自由切换视频录制、纯提词、录音以及直播模式。
-                    支持抖音、视频号、YouTube 和 TikTok 一键推流开播。
-                    开启 VoiceGlide 语音跟随后，字幕会根据你的语速自动平滑滚动。
-                    拖动提词框左下角可以移动位置，拖动右下角可以自由缩放大小。
+                    欢迎体验全新 v5.0 前卫潮酷版提词器。
+                    所有核心参数现在都在右侧一级悬浮菜单中，点亮即变色，还能一键侧边收缩隐藏。
+                    新增离线拍照提取文字功能，拍一下纸质稿件或白板就能秒变提词脚本。
+                    双击提词框可快速暂停或继续滚动，顶部还有镜头眼神焦点提示，让你口播更自然。
                     """
                 )
             ]
