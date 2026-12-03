@@ -451,7 +451,8 @@ struct TeleprompterView: View {
                     .padding(.vertical, 10)
                     .padding(.horizontal, 6)
                 }
-                .frame(width: 58, maxHeight: 410)
+                .frame(width: 58)
+                .frame(maxHeight: 410)
                 .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 24))
                 .overlay(RoundedRectangle(cornerRadius: 24).stroke(Color.white.opacity(0.15), lineWidth: 1))
                 .transition(.move(edge: .trailing).combined(with: .opacity))
