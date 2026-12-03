@@ -35,7 +35,6 @@ struct MainTabView: View {
     var body: some View {
         ZStack(alignment: .bottom) {
             AppTheme.bg.ignoresSafeArea()
-            
             Group {
                 switch selectedTab {
                 case .scripts: ScriptLibraryView()
@@ -52,8 +51,7 @@ struct MainTabView: View {
                 .padding(.bottom, 8)
         }
         .fullScreenCover(item: $store.activeScriptForStudio) { script in
-            TeleprompterView(script: script)
-                .environmentObject(store)
+            TeleprompterView(script: script).environmentObject(store)
         }
     }
     
@@ -66,35 +64,22 @@ struct MainTabView: View {
                         if let first = store.scripts.first {
                             store.settings.studioMode = .video
                             store.activeScriptForStudio = first
-                        } else {
-                            selectedTab = .scripts
-                        }
+                        } else { selectedTab = .scripts }
                     } else {
-                        withAnimation(.spring(response: 0.25, dampingFraction: 0.78)) {
-                            selectedTab = tab
-                        }
+                        withAnimation(.spring(response: 0.25, dampingFraction: 0.78)) { selectedTab = tab }
                     }
                 }) {
                     VStack(spacing: 4) {
-                        Image(systemName: tab.icon)
-                            .font(.system(size: 18, weight: .bold))
-                        Text(tab.title)
-                            .font(.system(size: 10, weight: isSelected ? .heavy : .medium))
-                            .lineLimit(1)
+                        Image(systemName: tab.icon).font(.system(size: 18, weight: .bold))
+                        Text(tab.title).font(.system(size: 10, weight: isSelected ? .heavy : .medium)).lineLimit(1)
                     }
                     .foregroundColor(isSelected ? .black : .white.opacity(0.8))
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 10)
-                    .background(
-                        isSelected
-                            ? Capsule().fill(AppTheme.accent).shadow(color: AppTheme.accent.opacity(0.45), radius: 8)
-                            : nil
-                    )
+                    .frame(maxWidth: .infinity).padding(.vertical, 10)
+                    .background(isSelected ? Capsule().fill(AppTheme.accent).shadow(color: AppTheme.accent.opacity(0.45), radius: 8) : nil)
                 }
             }
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 6)
+        .padding(.horizontal, 8).padding(.vertical, 6)
         .background(.ultraThinMaterial, in: Capsule())
         .overlay(Capsule().stroke(Color.white.opacity(0.16), lineWidth: 1))
         .shadow(color: .black.opacity(0.65), radius: 16, y: 8)

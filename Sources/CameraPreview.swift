@@ -35,32 +35,24 @@ class MetalPreviewView: MTKView, MTKViewDelegate {
         self.backgroundColor = .black
     }
     
-    required init(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
+    required init(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     
     func update(image: CIImage) {
         lock.lock()
         self.currentImage = image
         lock.unlock()
-        DispatchQueue.main.async {
-            self.draw()
-        }
+        DispatchQueue.main.async { self.draw() }
     }
     
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
     
     func draw(in view: MTKView) {
         lock.lock()
-        guard let image = currentImage else {
-            lock.unlock()
-            return
-        }
+        guard let image = currentImage else { lock.unlock(); return }
         lock.unlock()
         
         guard let drawable = currentDrawable,
               let commandBuffer = commandQueue?.makeCommandBuffer() else { return }
-        
         let drawableSize = view.drawableSize
         guard drawableSize.width > 0 && drawableSize.height > 0 else { return }
         
@@ -72,13 +64,12 @@ class MetalPreviewView: MTKView, MTKViewDelegate {
         let ty = (drawableSize.height - scaledImage.extent.height) / 2.0 - scaledImage.extent.origin.y
         let finalImage = scaledImage.transformed(by: CGAffineTransform(translationX: tx, y: ty))
         
-        let colorSpace = CGColorSpaceCreateDeviceRGB()
         ciContext.render(
             finalImage,
             to: drawable.texture,
             commandBuffer: commandBuffer,
             bounds: CGRect(origin: .zero, size: drawableSize),
-            colorSpace: colorSpace
+            colorSpace: CGColorSpaceCreateDeviceRGB()
         )
         commandBuffer.present(drawable)
         commandBuffer.commit()

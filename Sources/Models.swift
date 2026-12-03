@@ -1,14 +1,15 @@
 import SwiftUI
 import Combine
 
-// MARK: - 前卫大胆视觉主题（暗夜黑曜石 + 酸性荧光绿 + 电光青 + 霓虹洋红）
+// MARK: - 前卫大胆视觉主题
 enum AppTheme {
     static let bg = Color(hex: "#07070A")
     static let cardBg = Color(hex: "#13131A")
     static let elevatedBg = Color(hex: "#1E1E28")
-    static let accent = Color(hex: "#CCFF00")       // 酸性荧光绿（主点亮色）
-    static let cyberCyan = Color(hex: "#00F0FF")    // 电光青（辅助点亮色）
-    static let neonPink = Color(hex: "#FF2A85")     // 霓虹洋红（美颜/直播点亮色）
+    static let accent = Color(hex: "#CCFF00")       // 酸性荧光绿
+    static let cyberCyan = Color(hex: "#00F0FF")    // 电光青
+    static let neonPink = Color(hex: "#FF2A85")     // 霓虹洋红（美颜）
+    static let neonPurple = Color(hex: "#BF5AF2")   // 赛博电光紫（换脸）
     static let accentSoft = Color(hex: "#CCFF00").opacity(0.16)
     static let border = Color.white.opacity(0.10)
     static let liveRed = Color(hex: "#FF2A5F")
@@ -20,6 +21,116 @@ enum AppTheme {
             startPoint: .topLeading,
             endPoint: .bottomTrailing
         )
+    }
+}
+
+// MARK: - 性能档位（针对 iPhone 15 Pro Max / 12 Pro 自适应控温）
+enum PerformanceTier: String, Codable, CaseIterable, Identifiable {
+    case eco720p30 = "省电 720P·30帧"
+    case balanced1080p30 = "均衡 1080P·30帧"
+    case pro1080p60 = "丝滑 1080P·60帧"
+    
+    var id: String { rawValue }
+    
+    var width: Int {
+        switch self {
+        case .eco720p30: return 720
+        case .balanced1080p30, .pro1080p60: return 1080
+        }
+    }
+    
+    var height: Int {
+        switch self {
+        case .eco720p30: return 1280
+        case .balanced1080p30, .pro1080p60: return 1920
+        }
+    }
+    
+    var targetFPS: Int32 {
+        switch self {
+        case .eco720p30, .balanced1080p30: return 30
+        case .pro1080p60: return 60
+        }
+    }
+}
+
+// MARK: - 实时换脸与隐私遮挡设置
+enum FaceSwapMode: String, Codable, CaseIterable, Identifiable {
+    case off = "关闭"
+    case photoSwap = "照片换脸"
+    case faceBlur = "人脸柔焦"
+    case mosaic = "隐私马赛克"
+    
+    var id: String { rawValue }
+}
+
+struct FaceSwapSettings: Codable, Equatable {
+    var mode: FaceSwapMode = .off
+    var opacity: Double = 0.92          // 融合透明度 0.3...1.0
+    var scaleAdjust: Double = 1.08      // 脸部贴合大小微调 0.8...1.4
+    var verticalOffset: Double = 0.0    // 上下位置微调 -0.2...0.2
+    var feather: Double = 0.38          // 边缘羽化融合 0.1...0.7
+    var colorMatch: Double = 0.55       // 肤色亮度自动适配 0...1
+    var maskIntensity: Double = 0.65    // 模糊/马赛克强度 0.2...1.0
+    
+    var isEnabled: Bool { mode != .off }
+}
+
+// MARK: - 实时变声器设置（零延迟原生 DSP，同步写入录像与直播）
+enum VoicePreset: String, Codable, CaseIterable, Identifiable {
+    case original = "原声"
+    case uncle = "磁力大叔"
+    case loli = "甜美萝莉"
+    case broadcaster = "播音男神"
+    case electronic = "赛博电音"
+    case robot = "机械人声"
+    case custom = "自定义"
+    
+    var id: String { rawValue }
+    
+    var defaultParams: (pitch: Double, reverb: Double, bass: Double, distortion: Double) {
+        switch self {
+        case .original:    return (0.0, 0.0, 0.0, 0.0)
+        case .uncle:       return (-3.8, 0.12, 8.0, 0.0)
+        case .loli:        return (5.5, 0.08, -4.0, 0.0)
+        case .broadcaster: return (-1.2, 0.18, 6.0, 0.0)
+        case .electronic:  return (2.0, 0.35, 3.0, 0.25)
+        case .robot:       return (-2.5, 0.28, -2.0, 0.65)
+        case .custom:      return (0.0, 0.0, 0.0, 0.0)
+        }
+    }
+}
+
+struct VoiceChangerSettings: Codable, Equatable {
+    var isEnabled: Bool = false
+    var preset: VoicePreset = .original
+    var pitchSemitones: Double = 0.0    // -12 ... +12 半音
+    var reverbMix: Double = 0.0         // 0 ... 1
+    var bassBoost: Double = 0.0         // -12 ... +12 dB
+    var distortionMix: Double = 0.0     // 0 ... 1
+    var monitorEarback: Bool = false    // 耳返监听（仅戴耳机时开启）
+    
+    var isActive: Bool {
+        isEnabled && (abs(pitchSemitones) > 0.05 || reverbMix > 0.02 || abs(bassBoost) > 0.5 || distortionMix > 0.02)
+    }
+    
+    mutating func applyPreset(_ newPreset: VoicePreset) {
+        preset = newPreset
+        if newPreset == .original {
+            isEnabled = false
+            pitchSemitones = 0
+            reverbMix = 0
+            bassBoost = 0
+            distortionMix = 0
+            return
+        }
+        isEnabled = true
+        guard newPreset != .custom else { return }
+        let p = newPreset.defaultParams
+        pitchSemitones = p.pitch
+        reverbMix = p.reverb
+        bassBoost = p.bass
+        distortionMix = p.distortion
     }
 }
 
@@ -178,20 +289,18 @@ struct ScriptItem: Identifiable, Codable, Hashable {
         content.filter { !$0.isWhitespace && !$0.isNewline }.count
     }
     
-    /// 根据语速智能预估口播时长
     func estimatedDurationText(wpm: Double) -> String {
         let safeWpm = max(60, wpm)
         let totalSec = Int((Double(characterCount) / safeWpm) * 60.0)
-        if totalSec < 60 {
-            return "约 \(max(1, totalSec))秒"
-        }
+        if totalSec < 60 { return "约 \(max(1, totalSec))秒" }
         return "约 \(totalSec / 60)分\(totalSec % 60)秒"
     }
 }
 
-// MARK: - 全局设置（自动持久化）
+// MARK: - 全局设置（自动本地持久化）
 struct PromptSettings: Codable {
     var studioMode: StudioMode = .video
+    var performanceTier: PerformanceTier = .balanced1080p30
     var fontSize: Double = 30
     var textColorHex: String = "#FFFFFF"
     var highlightColorHex: String = "#CCFF00"
@@ -205,24 +314,22 @@ struct PromptSettings: Codable {
     var isOrientationLocked: Bool = false
     var mirrorText: Bool = false
     
-    // v5.0 新增实用拍摄辅助开关
-    var showCompositionGrid: Bool = false   // 九宫格构图辅助线
-    var showReadingGuide: Bool = true       // 提词阅读聚焦引导线
-    var showEyeContactDot: Bool = true      // 前置镜头眼神焦点提示
+    var showCompositionGrid: Bool = false
+    var showReadingGuide: Bool = true
+    var showEyeContactDot: Bool = true
+    var showPerformanceHUD: Bool = true
     
-    // 美颜配置
     var beauty: BeautySettings = BeautySettings()
+    var faceSwap: FaceSwapSettings = FaceSwapSettings()
+    var voiceChanger: VoiceChangerSettings = VoiceChangerSettings()
     
-    // 直播参数
     var selectedLivePlatform: LivePlatform = .douyin
     var liveBitrateKbps: Int = 2500
     var liveResolution720p: Bool = true
     var liveConfigs: [String: LiveStreamConfig] = [:]
     
     func config(for platform: LivePlatform) -> LiveStreamConfig {
-        if let existing = liveConfigs[platform.rawValue] {
-            return existing
-        }
+        if let existing = liveConfigs[platform.rawValue] { return existing }
         return LiveStreamConfig(platform: platform, serverURL: platform.defaultServerURL, streamKey: "")
     }
     
@@ -239,10 +346,8 @@ extension Color {
         Scanner(string: hex).scanHexInt64(&int)
         let r, g, b: UInt64
         switch hex.count {
-        case 6:
-            (r, g, b) = ((int >> 16) & 0xFF, (int >> 8) & 0xFF, int & 0xFF)
-        default:
-            (r, g, b) = (255, 255, 255)
+        case 6: (r, g, b) = ((int >> 16) & 0xFF, (int >> 8) & 0xFF, int & 0xFF)
+        default: (r, g, b) = (255, 255, 255)
         }
         self.init(.sRGB, red: Double(r) / 255, green: Double(g) / 255, blue: Double(b) / 255, opacity: 1)
     }
@@ -279,9 +384,9 @@ class ScriptStore: ObservableObject {
     @Published var settings: PromptSettings = PromptSettings() { didSet { saveSettings() } }
     @Published var activeScriptForStudio: ScriptItem? = nil
     
-    private let foldersKey = "tp_folders_v5"
-    private let scriptsKey = "tp_scripts_v5"
-    private let settingsKey = "tp_settings_v5"
+    private let foldersKey = "tp_folders_v6"
+    private let scriptsKey = "tp_scripts_v6"
+    private let settingsKey = "tp_settings_v6"
     
     init() {
         loadData()
@@ -289,12 +394,12 @@ class ScriptStore: ObservableObject {
             scripts = [
                 ScriptItem(
                     folderId: nil,
-                    title: "v5.0 潮酷暗夜演示",
+                    title: "v6.0 换脸变声全能演示",
                     content: """
-                    欢迎体验全新 v5.0 前卫潮酷版提词器。
-                    所有核心参数现在都在右侧一级悬浮菜单中，点亮即变色，还能一键侧边收缩隐藏。
-                    新增离线拍照提取文字功能，拍一下纸质稿件或白板就能秒变提词脚本。
-                    双击提词框可快速暂停或继续滚动，顶部还有镜头眼神焦点提示，让你口播更自然。
+                    欢迎使用 v6.0 旗舰版实时换脸变声提词器。
+                    点击右侧一级菜单的「换脸」按钮，可以从相册选一张脸部照片实时贴合，或开启柔焦与马赛克保护隐私。
+                    点击「变声」按钮，可以零延迟切换磁力大叔、甜美萝莉、播音男神或赛博电音，而且不影响语音跟随识别的准确度。
+                    顶部还会实时显示当前帧率与控温状态，确保 iPhone 15 Pro Max 长时间录像直播依然稳如泰山。
                     """
                 )
             ]
@@ -303,35 +408,21 @@ class ScriptStore: ObservableObject {
     
     private func loadData() {
         if let data = UserDefaults.standard.data(forKey: foldersKey),
-           let decoded = try? JSONDecoder().decode([ScriptFolder].self, from: data) {
-            self.folders = decoded
-        }
+           let decoded = try? JSONDecoder().decode([ScriptFolder].self, from: data) { self.folders = decoded }
         if let data = UserDefaults.standard.data(forKey: scriptsKey),
-           let decoded = try? JSONDecoder().decode([ScriptItem].self, from: data) {
-            self.scripts = decoded
-        }
+           let decoded = try? JSONDecoder().decode([ScriptItem].self, from: data) { self.scripts = decoded }
         if let data = UserDefaults.standard.data(forKey: settingsKey),
-           let decoded = try? JSONDecoder().decode(PromptSettings.self, from: data) {
-            self.settings = decoded
-        }
+           let decoded = try? JSONDecoder().decode(PromptSettings.self, from: data) { self.settings = decoded }
     }
     
     private func saveFolders() {
-        if let data = try? JSONEncoder().encode(folders) {
-            UserDefaults.standard.set(data, forKey: foldersKey)
-        }
+        if let data = try? JSONEncoder().encode(folders) { UserDefaults.standard.set(data, forKey: foldersKey) }
     }
-    
     private func saveScripts() {
-        if let data = try? JSONEncoder().encode(scripts) {
-            UserDefaults.standard.set(data, forKey: scriptsKey)
-        }
+        if let data = try? JSONEncoder().encode(scripts) { UserDefaults.standard.set(data, forKey: scriptsKey) }
     }
-    
     private func saveSettings() {
-        if let data = try? JSONEncoder().encode(settings) {
-            UserDefaults.standard.set(data, forKey: settingsKey)
-        }
+        if let data = try? JSONEncoder().encode(settings) { UserDefaults.standard.set(data, forKey: settingsKey) }
     }
     
     func addFolder(name: String) {
@@ -339,28 +430,20 @@ class ScriptStore: ObservableObject {
         guard !trimmed.isEmpty else { return }
         folders.append(ScriptFolder(name: trimmed))
     }
-    
     func deleteFolder(_ folder: ScriptFolder) {
-        for i in scripts.indices where scripts[i].folderId == folder.id {
-            scripts[i].folderId = nil
-        }
+        for i in scripts.indices where scripts[i].folderId == folder.id { scripts[i].folderId = nil }
         folders.removeAll { $0.id == folder.id }
     }
-    
     func addScript(title: String, content: String, folderId: UUID?) -> ScriptItem {
         let item = ScriptItem(folderId: folderId, title: title.isEmpty ? "未命名脚本" : title, content: content)
         scripts.insert(item, at: 0)
         return item
     }
-    
     func updateScript(_ script: ScriptItem) {
         if let idx = scripts.firstIndex(where: { $0.id == script.id }) {
-            var updated = script
-            updated.updatedAt = Date()
-            scripts[idx] = updated
+            var updated = script; updated.updatedAt = Date(); scripts[idx] = updated
         }
     }
-    
     func deleteScript(_ script: ScriptItem) {
         scripts.removeAll { $0.id == script.id }
     }
