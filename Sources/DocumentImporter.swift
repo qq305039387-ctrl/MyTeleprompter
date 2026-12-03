@@ -4,8 +4,6 @@ import UniformTypeIdentifiers
 import ZIPFoundation
 
 struct DocumentImporter {
-    
-    /// 允许导入的文件类型（供 SwiftUI fileImporter 使用）
     static var supportedTypes: [UTType] {
         var types: [UTType] = [.plainText, .pdf]
         if let docxType = UTType(filenameExtension: "docx") {
@@ -14,7 +12,6 @@ struct DocumentImporter {
         return types
     }
     
-    /// 统一提取入口
     static func extractText(from url: URL) throws -> String {
         let hasAccess = url.startAccessingSecurityScopedResource()
         defer {
@@ -34,7 +31,6 @@ struct DocumentImporter {
         }
     }
     
-    // MARK: - 解析 TXT（兼容 UTF-8 与中文 GBK 编码）
     private static func parseTXT(url: URL) throws -> String {
         if let utf8Text = try? String(contentsOf: url, encoding: .utf8) {
             return utf8Text
@@ -43,33 +39,28 @@ struct DocumentImporter {
         return try String(contentsOf: url, encoding: gbkEncoding)
     }
     
-    // MARK: - 解析 PDF（使用系统原生 PDFKit）
     private static func parsePDF(url: URL) throws -> String {
         guard let pdfDocument = PDFDocument(url: url),
               let text = pdfDocument.string else {
-            throw NSError(domain: "DocumentImporter", code: -2, userInfo: [NSLocalizedDescriptionKey: "无法读取该 PDF 的文字内容（可能为纯图片扫描件）"])
+            throw NSError(domain: "DocumentImporter", code: -2, userInfo: [NSLocalizedDescriptionKey: "无法读取该 PDF 的文字内容（可能为扫描件）"])
         }
         return text
     }
     
-    // MARK: - 解析 Word (.docx)
     private static func parseDOCX(url: URL) throws -> String {
         let archive = try Archive(url: url, accessMode: .read)
         guard let entry = archive["word/document.xml"] else {
             throw NSError(domain: "DocumentImporter", code: -3, userInfo: [NSLocalizedDescriptionKey: "无效的 Word 文档结构"])
         }
-        
         var xmlData = Data()
         _ = try archive.extract(entry) { data in
             xmlData.append(data)
         }
-        
         let parser = DocxXMLParser()
         return parser.parse(data: xmlData)
     }
 }
 
-// MARK: - 轻量级 Word XML 文本提取器
 private class DocxXMLParser: NSObject, XMLParserDelegate {
     private var resultText = ""
     private var isInsideTextTag = false
