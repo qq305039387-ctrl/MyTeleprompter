@@ -26,6 +26,10 @@ struct TeleprompterView: View {
     @State private var dragStartOffset: CGSize = .zero
     @State private var boxHeight: CGFloat = 210
     @State private var resizeStartHeight: CGFloat = 210
+
+    // 保存结果等引擎状态必须可见，否则用户只会看到“没反应”
+    @State private var showStatusToast = false
+    @State private var statusToastWork: DispatchWorkItem?
     
     var body: some View {
         GeometryReader { geo in
@@ -109,6 +113,22 @@ struct TeleprompterView: View {
                         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18))
                     }
                 }
+
+                if showStatusToast {
+                    VStack {
+                        Spacer()
+                        Text(engine.statusMessage)
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(.white)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 16).padding(.vertical, 9)
+                            .background(statusToastIsError ? Color.red.opacity(0.9) : Color.black.opacity(0.78), in: Capsule())
+                            .padding(.bottom, 118)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .allowsHitTesting(false)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
             }
         }
         .onAppear {
@@ -128,6 +148,14 @@ struct TeleprompterView: View {
         .onChange(of: store.settings.beauty) { engine.currentBeautySettings = $0 }
         .onChange(of: store.settings.faceSwap) { engine.currentFaceSwapSettings = $0 }
         .onChange(of: store.settings.voiceChanger) { engine.voiceEngine.applySettings($0) }
+        .onChange(of: engine.statusMessage) { new in
+            guard !new.isEmpty, new != "就绪", new != "录制中，再次点击停止并保存" else { return }
+            statusToastWork?.cancel()
+            let work = DispatchWorkItem { withAnimation { showStatusToast = false } }
+            statusToastWork = work
+            withAnimation { showStatusToast = true }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 5, execute: work)
+        }
         .onChange(of: store.settings.performanceTier) { newTier in
             if store.settings.studioMode == .video || store.settings.studioMode == .live {
                 engine.startCamera(front: store.settings.isFrontCamera, tier: newTier)
@@ -155,6 +183,11 @@ struct TeleprompterView: View {
         }
     }
     
+    private var statusToastIsError: Bool {
+        let m = engine.statusMessage
+        return m.contains("失败") || m.contains("异常") || m.contains("无效") || m.contains("未获得") || m.contains("无法") || m.contains("未开启")
+    }
+
     // MARK: - 1. 顶部导航栏
     private var topNavigationBar: some View {
         HStack(spacing: 8) {

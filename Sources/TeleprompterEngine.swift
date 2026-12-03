@@ -35,6 +35,10 @@ class TeleprompterEngine: NSObject, ObservableObject {
     @Published var micLevel: Float = 0.0
     @Published var statusMessage: String = "就绪"
     @Published var isFrontCamera: Bool = true
+
+    /// 备用保存（UISaveVideoAtPathToSavedPhotosAlbum）的回调
+    private var pendingFallbackSaveCompletion: ((Bool) -> Void)?
+    private var lastRecordingIssue: String = ""
     
     @Published var currentFPS: Int = 0
     @Published var thermalLabel: String = "低温"
@@ -436,10 +440,21 @@ class TeleprompterEngine: NSObject, ObservableObject {
         writerLock.lock()
         guard let writer = assetWriter else {
             writerLock.unlock()
-            DispatchQueue.main.async { self.isRecording = false; self.currentSegmentDuration = 0 }
+            DispatchQueue.main.async {
+                self.isRecording = false
+                self.currentSegmentDuration = 0
+                self.statusMessage = "没有正在进行的录制，无法保存"
+            }
             return
         }
         let url = currentSegmentURL
+        // 先记录写入器状态，finishWriting 之后状态可能变化，失败时用它给用户一个具体原因。
+        let writerStatus = writer.status
+        let writerError = writer.error?.localizedDescription
+        lastRecordingIssue = ""
+        if writerStatus != .writing, let issue = writerError {
+            lastRecordingIssue = "录制写入异常：\(issue)"
+        }
         videoWriterInput?.markAsFinished(); audioWriterInput?.markAsFinished()
         assetWriter = nil; videoWriterInput = nil; pixelBufferAdaptor = nil; audioWriterInput = nil
         isWritingSessionStarted = false; currentSegmentURL = nil; segmentStartTime = nil
@@ -455,16 +470,18 @@ class TeleprompterEngine: NSObject, ObservableObject {
             guard let url = url, FileManager.default.fileExists(atPath: url.path) else {
                 DispatchQueue.main.async {
                     self.currentSegmentDuration = 0
-                    self.statusMessage = "录制失败：文件未生成"
+                    self.statusMessage = "录制失败：文件未生成。\(self.lastRecordingIssue)"
                 }
                 return
             }
+            if writer.status != .completed {
+                let reason = writer.error?.localizedDescription ?? "状态 \(writer.status.rawValue)"
+                if self.lastRecordingIssue.isEmpty { self.lastRecordingIssue = "写入器收尾异常：\(reason)" }
+            }
             self.saveVideoToPhotos(url: url) { ok in
-                try? FileManager.default.removeItem(at: url)
-                DispatchQueue.main.async {
-                    self.currentSegmentDuration = 0
-                    self.statusMessage = ok ? "视频已保存到相册" : "保存失败，请检查相册权限"
-                }
+                // 只有真正保存成功才删临时文件；失败时 saveVideoToPhotos 会把文件搬到“文件”App 可访问目录。
+                if ok { try? FileManager.default.removeItem(at: url) }
+                DispatchQueue.main.async { self.currentSegmentDuration = 0 }
             }
         }
     }
@@ -510,11 +527,10 @@ class TeleprompterEngine: NSObject, ObservableObject {
         
         // 只有 1 段时直接写入相册，零耗时
         if segmentsToMerge.count == 1, let singleURL = segmentsToMerge.first?.url {
-            saveVideoToPhotos(url: singleURL) { [weak self] ok in
+            saveVideoToPhotos(url: singleURL, successMessage: "视频已保存至相册") { [weak self] ok in
                 DispatchQueue.main.async {
                     self?.isMergingSegments = false
-                    self?.cleanupAllSegmentFiles()
-                    self?.statusMessage = ok ? "视频已保存至相册" : "相册保存失败"
+                    if ok { self?.cleanupAllSegmentFiles() }
                 }
             }
             return
@@ -557,12 +573,11 @@ class TeleprompterEngine: NSObject, ObservableObject {
             
             exporter.exportAsynchronously {
                 if exporter.status == .completed {
-                    self?.saveVideoToPhotos(url: mergedURL) { ok in
-                        try? FileManager.default.removeItem(at: mergedURL)
+                    self?.saveVideoToPhotos(url: mergedURL, successMessage: "分段视频已合成并保存至相册") { ok in
+                        if ok { try? FileManager.default.removeItem(at: mergedURL) }
                         DispatchQueue.main.async {
                             self?.isMergingSegments = false
-                            self?.cleanupAllSegmentFiles()
-                            self?.statusMessage = ok ? "分段视频已合成并保存至相册" : "相册保存失败"
+                            if ok { self?.cleanupAllSegmentFiles() }
                         }
                     }
                 } else {
@@ -575,12 +590,89 @@ class TeleprompterEngine: NSObject, ObservableObject {
         }
     }
     
-    private func saveVideoToPhotos(url: URL, completion: @escaping (Bool) -> Void) {
-        PHPhotoLibrary.shared().performChanges({
-            PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: url)
-        }) { saved, _ in
-            completion(saved)
+    /// 保存视频到相册：显式申请相册权限 → 校验文件 → 系统写入 → 失败时备用接口 + 保留文件到“文件”App。
+    private func saveVideoToPhotos(url: URL, successMessage: String = "视频已保存到相册", completion: @escaping (Bool) -> Void) {
+        let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.intValue ?? 0
+        let asset = AVURLAsset(url: url)
+        let seconds = asset.duration.seconds
+        guard size > 4096, seconds.isFinite, seconds > 0.2, !asset.tracks.isEmpty else {
+            let reason = lastRecordingIssue.isEmpty ? "视频文件无效（\(size) 字节 / \(seconds.isFinite ? String(format: "%.1f", seconds) : "?") 秒）" : lastRecordingIssue
+            keepVideoForManualSave(url: url, reason: reason)
+            completion(false)
+            return
         }
+
+        requestPhotoWriteAccess { [weak self] granted in
+            guard let self = self else { completion(false); return }
+            guard granted else {
+                self.keepVideoForManualSave(url: url, reason: "未获得相册写入权限，请在系统设置中允许“仅添加照片”")
+                completion(false)
+                return
+            }
+
+            PHPhotoLibrary.shared().performChanges({
+                PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: url)
+            }) { saved, error in
+                if saved {
+                    DispatchQueue.main.async { self.statusMessage = successMessage }
+                    completion(true)
+                    return
+                }
+
+                // 某些系统上 performChanges 会因权限状态/后台状态失败，再走一次系统旧接口。
+                let reason = error?.localizedDescription ?? (self.lastRecordingIssue.isEmpty ? "系统未返回原因" : self.lastRecordingIssue)
+                DispatchQueue.main.async {
+                    self.statusMessage = "正在尝试备用保存方式..."
+                    self.pendingFallbackSaveCompletion = { ok in
+                        if ok {
+                            self.statusMessage = successMessage
+                        } else {
+                            self.keepVideoForManualSave(url: url, reason: reason)
+                        }
+                        completion(ok)
+                    }
+                    UISaveVideoAtPathToSavedPhotosAlbum(url.path, self, #selector(self.video(_:didFinishSavingWithError:contextInfo:)), nil)
+                }
+            }
+        }
+    }
+
+    private func requestPhotoWriteAccess(completion: @escaping (Bool) -> Void) {
+        switch PHPhotoLibrary.authorizationStatus(for: .addOnly) {
+        case .authorized, .limited:
+            completion(true)
+        case .notDetermined:
+            PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
+                completion(status == .authorized || status == .limited)
+            }
+        case .denied, .restricted:
+            completion(false)
+        @unknown default:
+            completion(false)
+        }
+    }
+
+    /// 相册写入失败时把视频留在 App 文档目录，用户可在“文件”App → MyTeleprompter 中取回。
+    private func keepVideoForManualSave(url: URL, reason: String) {
+        let name = "未保存视频_\(Int(Date().timeIntervalSince1970)).mp4"
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+        var detail = ""
+        if let docs = docs {
+            let dest = docs.appendingPathComponent(name)
+            try? FileManager.default.removeItem(at: dest)
+            if (try? FileManager.default.copyItem(at: url, to: dest)) != nil {
+                detail = "视频已保留到“文件”App 的 MyTeleprompter 目录"
+            }
+        }
+        DispatchQueue.main.async {
+            self.statusMessage = "保存失败：\(reason)。\(detail)"
+        }
+    }
+
+    @objc private func video(_ videoPath: String, didFinishSavingWithError error: Error?, contextInfo: UnsafeMutableRawPointer?) {
+        let done = pendingFallbackSaveCompletion
+        pendingFallbackSaveCompletion = nil
+        done?(error == nil)
     }
     
     private func cleanupAllSegmentFiles() {
