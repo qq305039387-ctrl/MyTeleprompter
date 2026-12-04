@@ -20,13 +20,13 @@ targets:
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES
-        MARKETING_VERSION: "5.0.0"
-        CURRENT_PROJECT_VERSION: "15"
+        MARKETING_VERSION: "5.0.1"
+        CURRENT_PROJECT_VERSION: "16"
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
-        INFOPLIST_KEY_NSCameraUsageDescription: "用于前置与后置摄像头录像、美颜预览、拍照提取文字及直播推流"
-        INFOPLIST_KEY_NSMicrophoneUsageDescription: "用于录像收音、录音、直播推流及语音跟随提词"
-        INFOPLIST_KEY_NSSpeechRecognitionUsageDescription: "用于本地离线语音识别滚动（VoiceGlide）"
-        INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription: "用于保存录制的美颜视频到相册"
-        INFOPLIST_KEY_NSPhotoLibraryUsageDescription: "用于从相册选择图片进行文字提取（OCR）"
+        INFOPLIST_KEY_NSCameraUsageDescription: "用于前后摄像头原生录像、后置变焦、拍照提取文字及直播推流"
+        INFOPLIST_KEY_NSMicrophoneUsageDescription: "用于原生录像收音、录音、直播推流及离线语音跟随提词"
+        INFOPLIST_KEY_NSSpeechRecognitionUsageDescription: "用于本地离线语音识别逐行滚动（VoiceGlide）"
+        INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription: "用于保存录制的视频到手机相册"
+        INFOPLIST_KEY_NSPhotoLibraryUsageDescription: "用于从相册选择图片进行离线文字提取（OCR）"
         INFOPLIST_KEY_UISupportedInterfaceOrientations: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
         INFOPLIST_KEY_UIUserInterfaceStyle: "Dark"
