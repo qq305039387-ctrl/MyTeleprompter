@@ -189,7 +189,7 @@ struct TeleprompterView: View {
                 ForEach(StudioMode.allCases) { mode in
                     let active = (store.settings.studioMode == mode)
                     Button(action: { withAnimation(.easeInOut(duration: 0.2)) { store.settings.studioMode = mode } }) {
-                        Text(mode.rawValue).font(.caption.weight(active ? .semibold : .regular))
+                        Text(mode.rawValue).font(.caption.weight(active ? .semibold : .regular)).lineLimit(1).fixedSize()
                             .foregroundColor(active ? .black : .white.opacity(0.75))
                             .padding(.horizontal, 10).padding(.vertical, 6)
                             .background(active ? Color.white : Color.clear, in: Capsule())

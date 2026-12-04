@@ -102,11 +102,11 @@ struct ScriptLibraryView: View {
                 Button("取消", role: .cancel) { newFolderName = "" }
                 Button("创建") { store.addFolder(name: newFolderName); newFolderName = "" }
             }
-            .sheet(isPresented: $showingNewScriptSheet) { NewScriptSheet(folderId: selectedFolderId) { presentStudio($0) } }
+            .sheet(isPresented: $showingNewScriptSheet) { NewScriptSheet(folderId: selectedFolderId) { store.activeScriptForStudio = $0 } }
             .sheet(isPresented: $showingOCRScanner) {
                 OCRScannerView { text in
                     let title = "拍照提字 " + Date().formatted(date: .omitted, time: .shortened)
-                    presentStudio(store.addScript(title: title, content: text, folderId: selectedFolderId))
+                    store.activeScriptForStudio = store.addScript(title: title, content: text, folderId: selectedFolderId)
                 }
             }
             .fileImporter(isPresented: $isImportingFile, allowedContentTypes: DocumentImporter.supportedTypes, allowsMultipleSelection: false) { result in
@@ -115,7 +115,7 @@ struct ScriptLibraryView: View {
                     guard let url = urls.first else { return }
                     do {
                         let text = try DocumentImporter.extractText(from: url)
-                        presentStudio(store.addScript(title: url.deletingPathExtension().lastPathComponent, content: text, folderId: selectedFolderId))
+                        store.activeScriptForStudio = store.addScript(title: url.deletingPathExtension().lastPathComponent, content: text, folderId: selectedFolderId)
                     } catch { importError = error.localizedDescription }
                 case .failure(let error): importError = error.localizedDescription
                 }
@@ -126,14 +126,6 @@ struct ScriptLibraryView: View {
         }
     }
     
-    /// 必须等新建/提字/导入弹窗完全 dismiss 后再弹出提词器，
-    /// 否则 fullScreenCover 会从弹窗的 presentation 上下文里弹出，变成上下留黑边的卡片。
-    private func presentStudio(_ script: ScriptItem) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
-            store.activeScriptForStudio = script
-        }
-    }
-
     private func topCircleAction(_ icon: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: icon).font(.system(size: 15, weight: .medium))

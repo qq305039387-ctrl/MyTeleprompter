@@ -1,12 +1,6 @@
-# MyTeleprompter v10 Pure (纯净原生稳定版 + 后置多镜头变焦)
+# MyTeleprompter v10.1 Pure (全屏修复版 + 纯净原生相机 + 后置多镜头变焦)
 
-## v10 纯净版核心特性
-1. **彻底删繁就简，回归 100% 苹果原生相机管线**：
-   - 完全移除换脸、美颜、变声与手写 Metal 渲染，零 `AVAudioEngine` 音频图冲突。
-   - 录像采用苹果原生 `AVCaptureVideoPreviewLayer` + `AVCaptureMovieFileOutput`（支持 1080P / 4K 超清），秒开画面、零闪退、不发热。
-2. **新增后置摄像头变焦功能（适配 iPhone 15 Pro Max 三摄）**：
-   - 自动调用 `builtInTripleCamera` / `builtInDualWideCamera` 虚拟镜头，支持 **0.5x / 1x / 2x / 3x / 5x** 一键平滑变焦与画面**双指捏合缩放**。
-3. **保留最稳的核心刚需**：
-   - 严格逐行语音跟随（自动 12–14 字分行 + 连续字词/拼音容错，绝不整段跳过）。
-   - 离线拍照提字（OCR）、TXT/PDF/Word 导入、脚本文件夹管理。
-   - 抖音 / 视频号 / YouTube / TikTok 原生 RTMP 直播推流（独立按需启用）。
+## v10.1 修复内容
+1. **彻底修复全面屏上下黑边问题**：在 `project.yml` 中启用 `INFOPLIST_KEY_UILaunchScreen_Generation: YES`，让 iPhone 15 Pro Max 原生全屏渲染，画面铺满整块屏幕。
+2. **修复顶部模式切换文字省略号问题**：为顶部「录像 / 纯提词 / 录音 / 直播」胶囊文字添加 `.lineLimit(1).fixedSize()`，避免文字被挤压成 `...`。
+3. **完整保留 v10 纯净稳定架构**：100% 苹果原生相机预览与录像管线（支持 1080P / 4K）、后置 0.5x–5x 多镜头平滑变焦与双指捏合缩放、严格逐行语音跟随（连续字词 + 中文拼音容错）、离线拍照提字 OCR 与四平台 RTMP 直播推流。
