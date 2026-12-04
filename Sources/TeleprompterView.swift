@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 
 enum ActiveInlinePanel: Equatable {
-    case none, beauty, faceSwap, voiceChanger, prompter, tools
+    case none, faceSwap, voiceChanger, prompter, tools
 }
 
 struct TeleprompterView: View {
@@ -15,7 +15,6 @@ struct TeleprompterView: View {
     @State private var showLiveConfig = false
     @State private var showOCRScanner = false
     @State private var showFacePhotoPicker = false
-    @State private var showRetakeConfirm = false
     
     @State private var isSideDockExpanded: Bool = true
     @State private var activePanel: ActiveInlinePanel = .none
@@ -26,11 +25,6 @@ struct TeleprompterView: View {
     @State private var dragStartOffset: CGSize = .zero
     @State private var boxHeight: CGFloat = 210
     @State private var resizeStartHeight: CGFloat = 210
-
-    // 保存结果等引擎状态必须可见，否则用户只会看到“没反应”
-    @State private var showStatusToast = false
-    @State private var statusToastWork: DispatchWorkItem?
-    @State private var showShareSheet = false
     
     var body: some View {
         GeometryReader { geo in
@@ -103,33 +97,6 @@ struct TeleprompterView: View {
                     }
                 }
                 
-                if engine.isMergingSegments {
-                    ZStack {
-                        Color.black.opacity(0.65).ignoresSafeArea()
-                        VStack(spacing: 12) {
-                            ProgressView().tint(AppTheme.accent).scaleEffect(1.3)
-                            Text("正在无缝合成分段视频...").font(.subheadline.bold()).foregroundColor(.white)
-                        }
-                        .padding(24)
-                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18))
-                    }
-                }
-
-                if showStatusToast {
-                    VStack {
-                        Spacer()
-                        Text(engine.statusMessage)
-                            .font(.caption.weight(.semibold))
-                            .foregroundColor(.white)
-                            .multilineTextAlignment(.center)
-                            .padding(.horizontal, 16).padding(.vertical, 9)
-                            .background(statusToastIsError ? Color.red.opacity(0.9) : Color.black.opacity(0.78), in: Capsule())
-                            .padding(.bottom, 118)
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .allowsHitTesting(false)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-                }
             }
         }
         .onAppear {
@@ -146,35 +113,12 @@ struct TeleprompterView: View {
             engine.stopAll()
             engine.startStudioIO(settings: store.settings)
         }
-        .onChange(of: store.settings.beauty) { engine.currentBeautySettings = $0 }
         .onChange(of: store.settings.faceSwap) { engine.currentFaceSwapSettings = $0 }
         .onChange(of: store.settings.voiceChanger) { engine.voiceEngine.applySettings($0) }
-        .onChange(of: engine.statusMessage) { new in
-            guard !new.isEmpty, new != "就绪", new != "录制中，再次点击停止并保存" else { return }
-            statusToastWork?.cancel()
-            let work = DispatchWorkItem { withAnimation { showStatusToast = false } }
-            statusToastWork = work
-            withAnimation { showStatusToast = true }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 5, execute: work)
-        }
-        .onChange(of: engine.shareableVideoURL) { url in
-            if url != nil { showShareSheet = true }
-        }
-        .sheet(isPresented: $showShareSheet, onDismiss: { engine.shareableVideoURL = nil }) {
-            if let url = engine.shareableVideoURL {
-                ActivityView(activityItems: [url])
-            }
-        }
         .onChange(of: store.settings.performanceTier) { newTier in
             if store.settings.studioMode == .video || store.settings.studioMode == .live {
                 engine.startCamera(front: store.settings.isFrontCamera, tier: newTier)
             }
-        }
-        .alert("确认重拍？", isPresented: $showRetakeConfirm) {
-            Button("取消", role: .cancel) {}
-            Button("清空重拍", role: .destructive) { engine.retakeAllSegments() }
-        } message: {
-            Text("将删除当前已录制的 \(engine.recordedSegments.count) 个分段，并把提词进度重置回开头。")
         }
         .sheet(isPresented: $showLiveConfig) { LivePlatformConfigSheet(platform: store.settings.selectedLivePlatform).environmentObject(store) }
         .sheet(isPresented: $showOCRScanner) {
@@ -192,11 +136,6 @@ struct TeleprompterView: View {
         }
     }
     
-    private var statusToastIsError: Bool {
-        let m = engine.statusMessage
-        return m.contains("失败") || m.contains("异常") || m.contains("无效") || m.contains("未获得") || m.contains("无法") || m.contains("未开启")
-    }
-
     // MARK: - 1. 顶部导航栏
     private var topNavigationBar: some View {
         HStack(spacing: 8) {
@@ -220,19 +159,6 @@ struct TeleprompterView: View {
             .padding(3).background(.ultraThinMaterial, in: Capsule())
             Spacer()
             if store.settings.studioMode == .video || store.settings.studioMode == .live {
-                if !store.settings.isFrontCamera {
-                    Button(action: {
-                        let next = (store.settings.backLens ?? .auto).next
-                        store.settings.backLens = next
-                        engine.setBackLens(next)
-                    }) {
-                        Text((store.settings.backLens ?? .auto).label)
-                            .font(.system(size: 11, weight: .heavy))
-                            .foregroundColor(.white)
-                            .frame(width: 36, height: 36)
-                            .background(.ultraThinMaterial, in: Circle())
-                    }
-                }
                 Button(action: { engine.flipCamera(); store.settings.isFrontCamera = engine.isFrontCamera }) {
                     Image(systemName: "arrow.triangle.2.circlepath.camera").font(.subheadline)
                         .foregroundColor(.white).frame(width: 36, height: 36).background(.ultraThinMaterial, in: Circle())
@@ -365,30 +291,11 @@ struct TeleprompterView: View {
             HStack {
                 Text(drawerTitle).font(.subheadline.weight(.semibold)).foregroundColor(.white)
                 Spacer()
-                if activePanel == .beauty {
-                    Button("还原原图") { store.settings.beauty.applyPreset(.original) }.font(.caption).foregroundColor(AppTheme.textSecondary).padding(.trailing, 6)
-                }
                 Button(action: { withAnimation { activePanel = .none } }) {
                     Image(systemName: "xmark.circle.fill").font(.body).foregroundColor(.white.opacity(0.55))
                 }
             }
             switch activePanel {
-            case .beauty:
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(BeautyPreset.allCases.filter { $0 != .custom }) { preset in
-                            let sel = (store.settings.beauty.preset == preset)
-                            Button(preset.rawValue) { store.settings.beauty.applyPreset(preset) }
-                                .font(.caption.weight(sel ? .semibold : .regular)).padding(.horizontal, 12).padding(.vertical, 6)
-                                .background(sel ? AppTheme.accent : Color.white.opacity(0.10), in: Capsule()).foregroundColor(sel ? .black : .white)
-                        }
-                    }
-                }
-                VStack(spacing: 5) {
-                    beautySlider("磨皮", $store.settings.beauty.smooth); beautySlider("亮肤", $store.settings.beauty.whiten)
-                    beautySlider("气色", $store.settings.beauty.rosy); beautySlider("立体", $store.settings.beauty.sharpen)
-                    beautySlider("瘦脸", $store.settings.beauty.slimFace); beautySlider("大眼", $store.settings.beauty.bigEyes)
-                }
             case .faceSwap:
                 Picker("模式", selection: $store.settings.faceSwap.mode) { ForEach(FaceSwapMode.allCases) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented)
                 if store.settings.faceSwap.mode == .photoSwap {
@@ -474,25 +381,10 @@ struct TeleprompterView: View {
         .overlay(RoundedRectangle(cornerRadius: 20).stroke(AppTheme.border, lineWidth: 0.8))
     }
     
-    // MARK: - 5. 底部控制栏（全新集成：分段进度条 + 暂停/继续 + 撤回 + 重拍 + 完成合成）
+    // MARK: - 5. 底部控制栏（极简单段直录）
     private var unifiedBottomBar: some View {
-        let isRecordingVideo = (store.settings.studioMode == .video && engine.isRecording)
-        
-        return VStack(spacing: 8) {
-            // 连续拍摄：只显示「录制中 + 时长」的简洁状态
-            if isRecordingVideo {
-                HStack(spacing: 6) {
-                    Circle().fill(AppTheme.liveRed).frame(width: 7, height: 7)
-                    Text("录制中")
-                        .font(.caption2.weight(.bold)).foregroundColor(.white)
-                    Text(formatDuration(engine.currentSegmentDuration))
-                        .font(.caption2.monospacedDigit().weight(.bold)).foregroundColor(.white)
-                    Text("· 再点一次停止并保存")
-                        .font(.caption2).foregroundColor(.white.opacity(0.65))
-                }
-                .padding(.vertical, 6).padding(.horizontal, 10)
-                .background(Color.black.opacity(0.55), in: Capsule())
-            } else if engine.isLiveStreaming {
+        VStack(spacing: 6) {
+            if engine.isLiveStreaming {
                 Text("\(store.settings.selectedLivePlatform.rawValue) 直播中 · \(formatElapsed(engine.liveElapsedSeconds)) · \(Int(engine.liveBitrateKbps)) kbps")
                     .font(.caption2.monospacedDigit()).foregroundColor(.white)
                     .padding(.horizontal, 10).padding(.vertical, 3)
@@ -505,7 +397,6 @@ struct TeleprompterView: View {
             }
             
             VStack(spacing: 0) {
-                // 2.5pt 极细收音电平线
                 GeometryReader { g in
                     ZStack(alignment: .leading) {
                         Capsule().fill(Color.white.opacity(0.10))
@@ -517,72 +408,34 @@ struct TeleprompterView: View {
                 .frame(height: 2.5).padding(.horizontal, 22).padding(.top, 5)
                 
                 HStack(spacing: 10) {
-                    if store.settings.studioMode == .video && !engine.recordedSegments.isEmpty && !engine.isRecording {
-                        // 分段暂停态：重拍 / 撤回 / 继续录 / 完成合成
-                        Button(action: { showRetakeConfirm = true }) {
-                            VStack(spacing: 2) {
-                                Image(systemName: "arrow.counterclockwise").font(.caption.bold())
-                                Text("重拍").font(.system(size: 9))
-                            }
-                            .foregroundColor(.white).frame(width: 44, height: 42)
-                            .background(Color.white.opacity(0.10), in: Circle())
-                        }
-                        
-                        Button(action: { engine.undoLastSegment() }) {
-                            VStack(spacing: 2) {
-                                Image(systemName: "delete.left").font(.caption.bold())
-                                Text("撤回").font(.system(size: 9))
-                            }
-                            .foregroundColor(.white).frame(width: 44, height: 42)
-                            .background(Color.white.opacity(0.10), in: Circle())
-                        }
-                        
-                        Button(action: { engine.triggerPrimaryAction(settings: store.settings) }) {
-                            Text("继续录")
-                                .font(.subheadline.weight(.bold)).foregroundColor(.black)
-                                .frame(maxWidth: .infinity).frame(height: 44)
-                                .background(AppTheme.accent, in: Capsule())
-                        }
-                        
-                        Button(action: { engine.finishAndSaveSegments() }) {
-                            HStack(spacing: 4) {
-                                Image(systemName: "checkmark").font(.caption.bold())
-                                Text("完成").font(.caption.bold())
-                            }
-                            .foregroundColor(.black).padding(.horizontal, 14).frame(height: 44)
-                            .background(AppTheme.micGreen, in: Capsule())
-                        }
-                    } else {
-                        // 常规态 / 正在录制态
-                        Button(action: { engine.toggleScrolling(settings: store.settings) }) {
-                            Image(systemName: engine.isScrolling ? "pause.fill" : "play.fill")
-                                .font(.subheadline).foregroundColor(engine.isScrolling ? .black : .white)
-                                .frame(width: 40, height: 40)
-                                .background(engine.isScrolling ? AppTheme.accent : Color.white.opacity(0.10), in: Circle())
-                        }
-                        
-                        Button(action: {
-                            isEditing.toggle()
-                            if !isEditing { script.content = engine.scriptText; store.updateScript(script) }
-                        }) {
-                            Image(systemName: isEditing ? "checkmark" : "square.and.pencil")
-                                .font(.subheadline).foregroundColor(isEditing ? .black : .white)
-                                .frame(width: 40, height: 40)
-                                .background(isEditing ? Color.white : Color.white.opacity(0.10), in: Circle())
-                        }
-                        
-                        Button(action: { engine.triggerPrimaryAction(settings: store.settings) }) {
-                            Text(primaryActionTitle)
-                                .font(.subheadline.weight(.bold))
-                                .foregroundColor(isPrimaryActive ? .white : .black)
-                                .frame(maxWidth: .infinity).frame(height: 44)
-                                .background(isPrimaryActive ? AppTheme.liveRed : AppTheme.accent, in: Capsule())
-                        }
-                        
-                        Button(action: { engine.resetProgress() }) {
-                            Image(systemName: "backward.end.fill").font(.subheadline).foregroundColor(.white)
-                                .frame(width: 40, height: 40).background(Color.white.opacity(0.10), in: Circle())
-                        }
+                    Button(action: { engine.toggleScrolling(settings: store.settings) }) {
+                        Image(systemName: engine.isScrolling ? "pause.fill" : "play.fill")
+                            .font(.subheadline).foregroundColor(engine.isScrolling ? .black : .white)
+                            .frame(width: 40, height: 40)
+                            .background(engine.isScrolling ? AppTheme.accent : Color.white.opacity(0.10), in: Circle())
+                    }
+                    
+                    Button(action: {
+                        isEditing.toggle()
+                        if !isEditing { script.content = engine.scriptText; store.updateScript(script) }
+                    }) {
+                        Image(systemName: isEditing ? "checkmark" : "square.and.pencil")
+                            .font(.subheadline).foregroundColor(isEditing ? .black : .white)
+                            .frame(width: 40, height: 40)
+                            .background(isEditing ? Color.white : Color.white.opacity(0.10), in: Circle())
+                    }
+                    
+                    Button(action: { engine.triggerPrimaryAction(settings: store.settings) }) {
+                        Text(primaryActionTitle)
+                            .font(.subheadline.weight(.bold))
+                            .foregroundColor(isPrimaryActive ? .white : .black)
+                            .frame(maxWidth: .infinity).frame(height: 44)
+                            .background(isPrimaryActive ? AppTheme.liveRed : AppTheme.accent, in: Capsule())
+                    }
+                    
+                    Button(action: { engine.resetProgress() }) {
+                        Image(systemName: "backward.end.fill").font(.subheadline).foregroundColor(.white)
+                            .frame(width: 40, height: 40).background(Color.white.opacity(0.10), in: Circle())
                     }
                 }
                 .padding(.horizontal, 10).padding(.vertical, 8)
@@ -594,7 +447,7 @@ struct TeleprompterView: View {
     
     private var drawerTitle: String {
         switch activePanel {
-        case .beauty: return "自然质感美颜"; case .faceSwap: return "实时换脸与隐私"
+        case .faceSwap: return "实时换脸与隐私"
         case .voiceChanger: return "实时变声器"; case .prompter: return "提词与滚动参数"
         case .tools: return "拍摄辅助工具"; case .none: return ""
         }
@@ -613,13 +466,6 @@ struct TeleprompterView: View {
             Text("\(Int(binding.wrappedValue * scale))\(suffix)").font(.caption2.monospacedDigit()).foregroundColor(AppTheme.textSecondary).frame(width: 38, alignment: .trailing)
         }
     }
-    private func beautySlider(_ name: String, _ binding: Binding<Double>) -> some View {
-        HStack(spacing: 8) {
-            Text(name).font(.caption).foregroundColor(.white.opacity(0.85)).frame(width: 34, alignment: .leading)
-            Slider(value: Binding(get: { binding.wrappedValue }, set: { binding.wrappedValue = $0; store.settings.beauty.preset = .custom }), in: 0...1).tint(AppTheme.accent)
-            Text("\(Int(binding.wrappedValue * 100))").font(.caption2.monospacedDigit()).foregroundColor(AppTheme.textSecondary).frame(width: 28, alignment: .trailing)
-        }
-    }
     private func voiceSlider(_ name: String, _ binding: Binding<Double>, range: ClosedRange<Double>, scale: Double = 1, suffix: String) -> some View {
         HStack(spacing: 8) {
             Text(name).font(.caption).foregroundColor(.white.opacity(0.85)).frame(width: 34, alignment: .leading)
@@ -631,7 +477,7 @@ struct TeleprompterView: View {
     private var primaryActionTitle: String {
         switch store.settings.studioMode {
         case .live: return isPrimaryActive ? "结束直播" : "上线"
-        case .video: return isPrimaryActive ? "停止并保存" : "录制"
+        case .video: return isPrimaryActive ? "停止" : "录制"
         case .audio: return isPrimaryActive ? "停止" : "录音"
         case .teleprompter: return engine.isScrolling ? "暂停" : "开始"
         }
@@ -650,16 +496,6 @@ struct TeleprompterView: View {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { AppDelegate.orientationLock = .allButUpsideDown }
         }
     }
-}
-
-struct ActivityView: UIViewControllerRepresentable {
-    let activityItems: [Any]
-
-    func makeUIViewController(context: Context) -> UIActivityViewController {
-        UIActivityViewController(activityItems: activityItems, applicationActivities: nil)
-    }
-
-    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
 }
 
 struct CompositionGridOverlay: View {

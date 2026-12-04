@@ -6,6 +6,7 @@ import Metal
 import UIKit
 import AVFoundation
 
+/// 轻量级实时视觉引擎（已移除美颜，仅在开启换脸/隐私遮挡时运行，默认零 GPU 开销）
 class BeautyFilterEngine {
     let ciContext: CIContext
     private var pixelBufferPool: CVPixelBufferPool?
@@ -19,10 +20,6 @@ class BeautyFilterEngine {
     
     private var smoothFaceBox: CGRect?
     private var smoothRollAngle: CGFloat = 0
-    private var smoothLeftEye: CGPoint?
-    private var smoothRightEye: CGPoint?
-    private var smoothLeftCheek: CGPoint?
-    private var smoothRightCheek: CGPoint?
     private var missedFaceFrames: Int = 0
     
     private var sourceFaceCropped: CIImage?
@@ -68,10 +65,12 @@ class BeautyFilterEngine {
     
     var hasSourceFace: Bool { stateLock.lock(); defer { stateLock.unlock() }; return sourceFaceCropped != nil }
     
-    func process(pixelBuffer: CVPixelBuffer, beauty: BeautySettings, faceSwap: FaceSwapSettings) -> (CIImage, CVPixelBuffer) {
+    func process(pixelBuffer: CVPixelBuffer, faceSwap: FaceSwapSettings) -> (CIImage, CVPixelBuffer) {
         var image = CIImage(cvPixelBuffer: pixelBuffer)
         let extent = image.extent
-        guard beauty.isEnabled || faceSwap.isEnabled else { return (image, pixelBuffer) }
+        
+        // 未开启换脸/遮挡时直接原片直通，零额外开销
+        guard faceSwap.isEnabled else { return (image, pixelBuffer) }
         
         frameCounter += 1
         let thermal = ProcessInfo.processInfo.thermalState
@@ -87,69 +86,10 @@ class BeautyFilterEngine {
         
         stateLock.lock()
         let faceBox = smoothFaceBox; let rollAngle = smoothRollAngle
-        let leftEye = smoothLeftEye; let rightEye = smoothRightEye
-        let leftCheek = smoothLeftCheek; let rightCheek = smoothRightCheek
         let srcFace = sourceFaceCropped; let srcRoll = sourceFaceRoll; let srcLuma = sourceFaceLuma
         stateLock.unlock()
         
-        let skinMask = makeSoftFaceMask(faceBox: faceBox, extent: extent)
-        
-        if beauty.smooth > 0.01 {
-            let noise = CIFilter.noiseReduction()
-            noise.inputImage = image
-            noise.noiseLevel = Float(0.015 + beauty.smooth * 0.045)
-            noise.sharpness = Float(max(0.28, 0.55 - beauty.smooth * 0.22))
-            if let denoised = noise.outputImage?.cropped(to: extent) {
-                let strengthMask = scaleMaskAlpha(skinMask, alpha: CGFloat(min(0.88, 0.25 + beauty.smooth * 0.65)))
-                if let blended = blend(foreground: denoised, background: image, mask: strengthMask, extent: extent) { image = blended }
-            }
-        }
-        
-        if beauty.whiten > 0.01 {
-            let toneCurve = CIFilter.toneCurve()
-            toneCurve.inputImage = image
-            let lift = CGFloat(beauty.whiten * 0.085)
-            toneCurve.point0 = CGPoint(x: 0.0, y: 0.0)
-            toneCurve.point1 = CGPoint(x: 0.25, y: min(0.35, 0.25 + lift * 0.65))
-            toneCurve.point2 = CGPoint(x: 0.50, y: min(0.64, 0.50 + lift))
-            toneCurve.point3 = CGPoint(x: 0.78, y: min(0.88, 0.78 + lift * 0.55))
-            toneCurve.point4 = CGPoint(x: 1.0, y: 1.0)
-            if let lifted = toneCurve.outputImage?.cropped(to: extent) {
-                let shadow = CIFilter.highlightShadowAdjust()
-                shadow.inputImage = lifted; shadow.shadowAmount = Float(beauty.whiten * 0.16); shadow.highlightAmount = 1.0
-                let brightLayer = shadow.outputImage?.cropped(to: extent) ?? lifted
-                if let out = blend(foreground: brightLayer, background: image, mask: scaleMaskAlpha(skinMask, alpha: 0.85), extent: extent) { image = out }
-            }
-        }
-        
-        if beauty.rosy > 0.01 {
-            let warm = CIFilter.colorMatrix(); warm.inputImage = image
-            let boost = CGFloat(beauty.rosy * 0.042)
-            warm.rVector = CIVector(x: 1.0 + boost, y: 0, z: 0, w: 0)
-            warm.gVector = CIVector(x: 0, y: 1.0 + boost * 0.15, z: 0, w: 0)
-            warm.bVector = CIVector(x: 0, y: 0, z: 1.0 - boost * 0.12, w: 0)
-            warm.biasVector = CIVector(x: boost * 0.18, y: 0, z: 0, w: 0)
-            if let rosyLayer = warm.outputImage?.cropped(to: extent),
-               let out = blend(foreground: rosyLayer, background: image, mask: scaleMaskAlpha(skinMask, alpha: 0.78), extent: extent) { image = out }
-        }
-        
-        if beauty.sharpen > 0.01 {
-            let sharpen = CIFilter.sharpenLuminance()
-            sharpen.inputImage = image; sharpen.sharpness = Float(beauty.sharpen * 0.42); sharpen.radius = 1.4
-            if let sharpOut = sharpen.outputImage?.cropped(to: extent) { image = sharpOut }
-        }
-        
         if let box = faceBox {
-            if beauty.bigEyes > 0.01 {
-                let eyeRadius = Float(box.width * 0.17); let eyeScale = Float(beauty.bigEyes * 0.16)
-                if let le = leftEye { image = applyBump(to: image, center: le, radius: eyeRadius, scale: eyeScale, extent: extent) }
-                if let re = rightEye { image = applyBump(to: image, center: re, radius: eyeRadius, scale: eyeScale, extent: extent) }
-            }
-            if beauty.slimFace > 0.01 {
-                let cheekRadius = Float(box.width * 0.34); let slimScale = -Float(beauty.slimFace * 0.14)
-                if let lc = leftCheek { image = applyBump(to: image, center: lc, radius: cheekRadius, scale: slimScale, extent: extent) }
-                if let rc = rightCheek { image = applyBump(to: image, center: rc, radius: cheekRadius, scale: slimScale, extent: extent) }
-            }
             switch faceSwap.mode {
             case .off: break
             case .photoSwap:
@@ -166,26 +106,6 @@ class BeautyFilterEngine {
             return (finalImage, outBuffer)
         }
         return (finalImage, pixelBuffer)
-    }
-    
-    private func makeSoftFaceMask(faceBox: CGRect?, extent: CGRect) -> CIImage {
-        let center: CGPoint; let radius: CGFloat
-        if let box = faceBox {
-            center = CGPoint(x: box.midX, y: box.midY - box.height * 0.06)
-            radius = max(box.width, box.height) * 0.78
-        } else {
-            center = CGPoint(x: extent.midX, y: extent.midY)
-            radius = min(extent.width, extent.height) * 0.38
-        }
-        return CIFilter(name: "CIRadialGradient", parameters: [
-            "inputCenter": CIVector(x: center.x, y: center.y), "inputRadius0": radius * 0.45, "inputRadius1": radius,
-            "inputColor0": CIColor(red: 1, green: 1, blue: 1, alpha: 1), "inputColor1": CIColor(red: 1, green: 1, blue: 1, alpha: 0)
-        ])?.outputImage?.cropped(to: extent) ?? CIImage(color: .white).cropped(to: extent)
-    }
-    
-    private func scaleMaskAlpha(_ mask: CIImage, alpha: CGFloat) -> CIImage {
-        let m = CIFilter.colorMatrix(); m.inputImage = mask; m.aVector = CIVector(x: 0, y: 0, z: 0, w: alpha)
-        return m.outputImage ?? mask
     }
     
     private func blend(foreground: CIImage, background: CIImage, mask: CIImage, extent: CGRect) -> CIImage? {
@@ -234,12 +154,6 @@ class BeautyFilterEngine {
         return blend(foreground: filtered, background: baseImage, mask: mask, extent: extent) ?? baseImage
     }
     
-    private func applyBump(to image: CIImage, center: CGPoint, radius: Float, scale: Float, extent: CGRect) -> CIImage {
-        let bump = CIFilter.bumpDistortion()
-        bump.inputImage = image; bump.center = center; bump.radius = max(18, radius); bump.scale = scale
-        return bump.outputImage?.cropped(to: extent) ?? image
-    }
-    
     private func detectLiveFace(in pixelBuffer: CVPixelBuffer, imageSize: CGSize) {
         let request = VNDetectFaceLandmarksRequest()
         try? VNImageRequestHandler(cvPixelBuffer: pixelBuffer, orientation: .up, options: [:]).perform([request])
@@ -247,29 +161,22 @@ class BeautyFilterEngine {
             stateLock.lock(); missedFaceFrames += 1; if missedFaceFrames > 10 { smoothFaceBox = nil }; stateLock.unlock(); return
         }
         let box = VNImageRectForNormalizedRect(face.boundingBox, Int(imageSize.width), Int(imageSize.height))
-        var lEye: CGPoint?; var rEye: CGPoint?; var roll: CGFloat = 0
-        if let lm = face.landmarks {
-            if let lPts = lm.leftEye?.normalizedPoints, !lPts.isEmpty { let a = averagePoint(lPts); lEye = CGPoint(x: box.minX + a.x * box.width, y: box.minY + a.y * box.height) }
-            if let rPts = lm.rightEye?.normalizedPoints, !rPts.isEmpty { let a = averagePoint(rPts); rEye = CGPoint(x: box.minX + a.x * box.width, y: box.minY + a.y * box.height) }
-            if let le = lEye, let re = rEye { roll = atan2(re.y - le.y, re.x - le.x) }
+        var roll: CGFloat = 0
+        if let lm = face.landmarks, let lPts = lm.leftEye?.normalizedPoints, !lPts.isEmpty, let rPts = lm.rightEye?.normalizedPoints, !rPts.isEmpty {
+            let lAvg = averagePoint(lPts); let rAvg = averagePoint(rPts)
+            let le = CGPoint(x: box.minX + lAvg.x * box.width, y: box.minY + lAvg.y * box.height)
+            let re = CGPoint(x: box.minX + rAvg.x * box.width, y: box.minY + rAvg.y * box.height)
+            roll = atan2(re.y - le.y, re.x - le.x)
         }
-        let lCheek = CGPoint(x: box.minX + box.width * 0.14, y: box.minY + box.height * 0.28)
-        let rCheek = CGPoint(x: box.maxX - box.width * 0.14, y: box.minY + box.height * 0.28)
         let a: CGFloat = 0.42
         stateLock.lock(); missedFaceFrames = 0
         if let p = smoothFaceBox {
             smoothFaceBox = CGRect(x: p.origin.x + (box.origin.x - p.origin.x) * a, y: p.origin.y + (box.origin.y - p.origin.y) * a, width: p.width + (box.width - p.width) * a, height: p.height + (box.height - p.height) * a)
             smoothRollAngle += (roll - smoothRollAngle) * a
         } else { smoothFaceBox = box; smoothRollAngle = roll }
-        smoothLeftEye = lerpPoint(smoothLeftEye, lEye, a); smoothRightEye = lerpPoint(smoothRightEye, rEye, a)
-        smoothLeftCheek = lerpPoint(smoothLeftCheek, lCheek, a); smoothRightCheek = lerpPoint(smoothRightCheek, rCheek, a)
         stateLock.unlock()
     }
     
-    private func lerpPoint(_ prev: CGPoint?, _ next: CGPoint?, _ a: CGFloat) -> CGPoint? {
-        guard let n = next else { return prev }; guard let p = prev else { return n }
-        return CGPoint(x: p.x + (n.x - p.x) * a, y: p.y + (n.y - p.y) * a)
-    }
     private func averagePoint(_ pts: [CGPoint]) -> CGPoint {
         var sx: CGFloat = 0, sy: CGFloat = 0; for p in pts { sx += p.x; sy += p.y }
         return CGPoint(x: sx / CGFloat(pts.count), y: sy / CGFloat(pts.count))

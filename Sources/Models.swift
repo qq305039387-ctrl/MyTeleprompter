@@ -87,46 +87,6 @@ struct VoiceChangerSettings: Codable, Equatable {
     }
 }
 
-enum BeautyPreset: String, Codable, CaseIterable, Identifiable {
-    case original = "原图"
-    case natural = "自然裸肌"
-    case studio = "质感打光"
-    case fresh = "清透亮肤"
-    case vibrant = "气色元气"
-    case custom = "自定义"
-    var id: String { rawValue }
-    var defaultValues: (smooth: Double, whiten: Double, rosy: Double, sharpen: Double, slimFace: Double, bigEyes: Double) {
-        switch self {
-        case .original: return (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
-        case .natural:  return (0.28, 0.18, 0.15, 0.25, 0.15, 0.10)
-        case .studio:   return (0.38, 0.32, 0.18, 0.35, 0.22, 0.15)
-        case .fresh:    return (0.45, 0.48, 0.12, 0.30, 0.25, 0.18)
-        case .vibrant:  return (0.35, 0.26, 0.40, 0.28, 0.20, 0.22)
-        case .custom:   return (0.28, 0.18, 0.15, 0.25, 0.15, 0.10)
-        }
-    }
-}
-
-struct BeautySettings: Codable, Equatable {
-    var preset: BeautyPreset = .natural
-    var smooth: Double = 0.28
-    var whiten: Double = 0.18
-    var rosy: Double = 0.15
-    var sharpen: Double = 0.25
-    var slimFace: Double = 0.15
-    var bigEyes: Double = 0.10
-    var isEnabled: Bool {
-        smooth > 0.01 || whiten > 0.01 || rosy > 0.01 || sharpen > 0.01 || slimFace > 0.01 || bigEyes > 0.01
-    }
-    mutating func applyPreset(_ newPreset: BeautyPreset) {
-        preset = newPreset
-        guard newPreset != .custom else { return }
-        let v = newPreset.defaultValues
-        smooth = v.smooth; whiten = v.whiten; rosy = v.rosy
-        sharpen = v.sharpen; slimFace = v.slimFace; bigEyes = v.bigEyes
-    }
-}
-
 enum StudioMode: String, Codable, CaseIterable, Identifiable {
     case video = "录像"
     case teleprompter = "纯提词"
@@ -221,36 +181,9 @@ struct ScriptItem: Identifiable, Codable, Hashable {
     }
 }
 
-/// 后置镜头选择（iPhone 多摄）
-enum BackLens: String, Codable, CaseIterable {
-    case auto      = "auto"
-    case ultraWide = "ultraWide"
-    case wide      = "wide"
-    case telephoto = "telephoto"
-
-    var label: String {
-        switch self {
-        case .auto: return "自动"
-        case .ultraWide: return "0.5×"
-        case .wide: return "1×"
-        case .telephoto: return "长焦"
-        }
-    }
-
-    var next: BackLens {
-        switch self {
-        case .auto: return .ultraWide
-        case .ultraWide: return .wide
-        case .wide: return .telephoto
-        case .telephoto: return .auto
-        }
-    }
-}
-
 struct PromptSettings: Codable {
     var studioMode: StudioMode = .video
     var performanceTier: PerformanceTier = .balanced1080p30
-    var backLens: BackLens? = nil
     var fontSize: Double = 28
     var textColorHex: String = "#FFFFFF"
     var highlightColorHex: String = "#F5A623"
@@ -267,7 +200,6 @@ struct PromptSettings: Codable {
     var showReadingGuide: Bool = true
     var showEyeContactDot: Bool = true
     var showPerformanceHUD: Bool = false
-    var beauty: BeautySettings = BeautySettings()
     var faceSwap: FaceSwapSettings = FaceSwapSettings()
     var voiceChanger: VoiceChangerSettings = VoiceChangerSettings()
     var selectedLivePlatform: LivePlatform = .douyin
