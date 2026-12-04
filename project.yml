@@ -20,8 +20,8 @@ targets:
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES
-        MARKETING_VERSION: "10.0.0"
-        CURRENT_PROJECT_VERSION: "16"
+        MARKETING_VERSION: "10.0.1"
+        CURRENT_PROJECT_VERSION: "17"
         INFOPLIST_KEY_NSCameraUsageDescription: "用于前后摄像头原生录像、后置变焦、拍照提取文字及直播推流"
         INFOPLIST_KEY_NSMicrophoneUsageDescription: "用于原生录像收音、录音、直播推流及离线语音跟随提词"
         INFOPLIST_KEY_NSSpeechRecognitionUsageDescription: "用于本地离线语音识别逐行滚动（VoiceGlide）"
