@@ -3,10 +3,8 @@ import CoreImage
 import CoreImage.CIFilterBuiltins
 import Vision
 import Metal
-import UIKit
 import AVFoundation
 
-/// 轻量级实时视觉引擎（已移除美颜，仅在开启换脸/隐私遮挡时运行，默认零 GPU 开销）
 class BeautyFilterEngine {
     let ciContext: CIContext
     private var pixelBufferPool: CVPixelBufferPool?
@@ -14,17 +12,13 @@ class BeautyFilterEngine {
     private var poolHeight: Int = 0
     
     private var frameCounter: Int = 0
+    private var lastFaceBox: CGRect?
+    private var lastLeftEye: CGPoint?
+    private var lastRightEye: CGPoint?
+    private var lastLeftCheek: CGPoint?
+    private var lastRightCheek: CGPoint?
     private let visionQueue = DispatchQueue(label: "com.myteleprompter.vision", qos: .userInitiated)
     private var isDetectingFace = false
-    private let stateLock = NSLock()
-    
-    private var smoothFaceBox: CGRect?
-    private var smoothRollAngle: CGFloat = 0
-    private var missedFaceFrames: Int = 0
-    
-    private var sourceFaceCropped: CIImage?
-    private var sourceFaceRoll: CGFloat = 0
-    private var sourceFaceLuma: CGFloat = 0.55
     
     init() {
         if let device = MTLCreateSystemDefaultDevice() {
@@ -34,70 +28,94 @@ class BeautyFilterEngine {
         }
     }
     
-    func loadSourceFace(from uiImage: UIImage, completion: @escaping (Bool, String) -> Void) {
-        visionQueue.async { [weak self] in
-            guard let self = self else { return }
-            let normalized = self.fixOrientation(uiImage)
-            guard let cgImage = normalized.cgImage else { DispatchQueue.main.async { completion(false, "无法读取照片") }; return }
-            let ciImage = CIImage(cgImage: cgImage); let extent = ciImage.extent
-            let request = VNDetectFaceLandmarksRequest()
-            try? VNImageRequestHandler(cgImage: cgImage, options: [:]).perform([request])
-            guard let face = request.results?.first else { DispatchQueue.main.async { completion(false, "照片中未检测到清晰正脸") }; return }
-            
-            let box = VNImageRectForNormalizedRect(face.boundingBox, Int(extent.width), Int(extent.height))
-            let expanded = box.insetBy(dx: -box.width * 0.14, dy: -box.height * 0.14).intersection(extent)
-            let cropped = ciImage.cropped(to: expanded).transformed(by: CGAffineTransform(translationX: -expanded.minX, y: -expanded.minY))
-            
-            var roll: CGFloat = 0
-            if let lm = face.landmarks, let lPts = lm.leftEye?.normalizedPoints, !lPts.isEmpty, let rPts = lm.rightEye?.normalizedPoints, !rPts.isEmpty {
-                let lAvg = self.averagePoint(lPts); let rAvg = self.averagePoint(rPts)
-                let lPos = CGPoint(x: box.minX + lAvg.x * box.width, y: box.minY + lAvg.y * box.height)
-                let rPos = CGPoint(x: box.minX + rAvg.x * box.width, y: box.minY + rAvg.y * box.height)
-                roll = atan2(rPos.y - lPos.y, rPos.x - lPos.x)
-            }
-            let avgLuma = self.computeAverageLuma(of: cropped)
-            self.stateLock.lock()
-            self.sourceFaceCropped = cropped; self.sourceFaceRoll = roll; self.sourceFaceLuma = avgLuma
-            self.stateLock.unlock()
-            DispatchQueue.main.async { completion(true, "已加载目标人脸") }
-        }
-    }
-    
-    var hasSourceFace: Bool { stateLock.lock(); defer { stateLock.unlock() }; return sourceFaceCropped != nil }
-    
-    func process(pixelBuffer: CVPixelBuffer, faceSwap: FaceSwapSettings) -> (CIImage, CVPixelBuffer) {
+    func process(pixelBuffer: CVPixelBuffer, settings: BeautySettings) -> (CIImage, CVPixelBuffer) {
         var image = CIImage(cvPixelBuffer: pixelBuffer)
         let extent = image.extent
         
-        // 未开启换脸/遮挡时直接原片直通，零额外开销
-        guard faceSwap.isEnabled else { return (image, pixelBuffer) }
+        guard settings.isEnabled else {
+            return (image, pixelBuffer)
+        }
         
         frameCounter += 1
-        let thermal = ProcessInfo.processInfo.thermalState
-        let detectInterval = (thermal == .serious || thermal == .critical) ? 4 : 2
-        if frameCounter % detectInterval == 0, !isDetectingFace {
+        if (settings.slimFace > 0.01 || settings.bigEyes > 0.01), frameCounter % 3 == 0, !isDetectingFace {
             isDetectingFace = true
             let bufferCopy = pixelBuffer
             visionQueue.async { [weak self] in
-                self?.detectLiveFace(in: bufferCopy, imageSize: extent.size)
+                self?.detectFace(in: bufferCopy, imageSize: extent.size)
                 self?.isDetectingFace = false
             }
         }
         
-        stateLock.lock()
-        let faceBox = smoothFaceBox; let rollAngle = smoothRollAngle
-        let srcFace = sourceFaceCropped; let srcRoll = sourceFaceRoll; let srcLuma = sourceFaceLuma
-        stateLock.unlock()
-        
-        if let box = faceBox {
-            switch faceSwap.mode {
-            case .off: break
-            case .photoSwap:
-                if let src = srcFace {
-                    image = applyPhotoFaceSwap(to: image, sourceFace: src, sourceRoll: srcRoll, sourceLuma: srcLuma, targetBox: box, targetRoll: rollAngle, settings: faceSwap, extent: extent)
+        if settings.smooth > 0.01 {
+            let noiseFilter = CIFilter.noiseReduction()
+            noiseFilter.inputImage = image
+            noiseFilter.noiseLevel = Float(0.02 + settings.smooth * 0.08)
+            noiseFilter.sharpness = Float(max(0.15, 0.55 - settings.smooth * 0.35))
+            if let smoothed = noiseFilter.outputImage {
+                let blur = CIFilter.gaussianBlur()
+                blur.inputImage = smoothed
+                blur.radius = Float(settings.smooth * 2.2)
+                if let blurred = blur.outputImage?.cropped(to: extent) {
+                    let blend = CIFilter.sourceOverCompositing()
+                    let alphaFilter = CIFilter.colorMatrix()
+                    alphaFilter.inputImage = blurred
+                    alphaFilter.aVector = CIVector(x: 0, y: 0, z: 0, w: CGFloat(settings.smooth * 0.38))
+                    if let softLayer = alphaFilter.outputImage {
+                        blend.inputImage = softLayer
+                        blend.backgroundImage = smoothed
+                        if let out = blend.outputImage?.cropped(to: extent) {
+                            image = out
+                        }
+                    }
+                } else {
+                    image = smoothed.cropped(to: extent)
                 }
-            case .faceBlur: image = applyFacePrivacyMask(to: image, targetBox: box, isMosaic: false, intensity: faceSwap.maskIntensity, extent: extent)
-            case .mosaic: image = applyFacePrivacyMask(to: image, targetBox: box, isMosaic: true, intensity: faceSwap.maskIntensity, extent: extent)
+            }
+        }
+        
+        if settings.whiten > 0.01 {
+            let exposure = CIFilter.exposureAdjust()
+            exposure.inputImage = image
+            exposure.ev = Float(settings.whiten * 0.42)
+            if let exposed = exposure.outputImage {
+                let controls = CIFilter.colorControls()
+                controls.inputImage = exposed
+                controls.brightness = Float(settings.whiten * 0.04)
+                controls.contrast = Float(1.0 + settings.whiten * 0.04)
+                if let out = controls.outputImage { image = out }
+            }
+        }
+        
+        if settings.rosy > 0.01 {
+            let matrix = CIFilter.colorMatrix()
+            matrix.inputImage = image
+            let rBoost = CGFloat(settings.rosy * 0.06)
+            matrix.rVector = CIVector(x: 1.0 + rBoost, y: 0, z: 0, w: 0)
+            matrix.gVector = CIVector(x: 0, y: 1.0 + rBoost * 0.25, z: 0, w: 0)
+            matrix.bVector = CIVector(x: 0, y: 0, z: 1.0 - rBoost * 0.15, w: 0)
+            matrix.biasVector = CIVector(x: rBoost * 0.3, y: 0, z: 0, w: 0)
+            if let out = matrix.outputImage { image = out }
+        }
+        
+        if settings.bigEyes > 0.01, let faceBox = lastFaceBox {
+            let eyeRadius = Float(faceBox.width * 0.22)
+            let eyeScale = Float(settings.bigEyes * 0.28)
+            if let leftEye = lastLeftEye {
+                image = applyBump(to: image, center: leftEye, radius: eyeRadius, scale: eyeScale, extent: extent)
+            }
+            if let rightEye = lastRightEye {
+                image = applyBump(to: image, center: rightEye, radius: eyeRadius, scale: eyeScale, extent: extent)
+            }
+        }
+        
+        if settings.slimFace > 0.01, let faceBox = lastFaceBox {
+            let cheekRadius = Float(faceBox.width * 0.42)
+            let slimScale = -Float(settings.slimFace * 0.24)
+            if let leftCheek = lastLeftCheek {
+                image = applyBump(to: image, center: leftCheek, radius: cheekRadius, scale: slimScale, extent: extent)
+            }
+            if let rightCheek = lastRightCheek {
+                image = applyBump(to: image, center: rightCheek, radius: cheekRadius, scale: slimScale, extent: extent)
             }
         }
         
@@ -108,102 +126,65 @@ class BeautyFilterEngine {
         return (finalImage, pixelBuffer)
     }
     
-    private func blend(foreground: CIImage, background: CIImage, mask: CIImage, extent: CGRect) -> CIImage? {
-        CIFilter(name: "CIBlendWithMask", parameters: [kCIInputImageKey: foreground, kCIInputBackgroundImageKey: background, kCIInputMaskImageKey: mask])?.outputImage?.cropped(to: extent)
+    private func applyBump(to image: CIImage, center: CGPoint, radius: Float, scale: Float, extent: CGRect) -> CIImage {
+        let bump = CIFilter.bumpDistortion()
+        bump.inputImage = image
+        bump.center = center
+        bump.radius = max(20, radius)
+        bump.scale = scale
+        return bump.outputImage?.cropped(to: extent) ?? image
     }
     
-    private func applyPhotoFaceSwap(to baseImage: CIImage, sourceFace: CIImage, sourceRoll: CGFloat, sourceLuma: CGFloat, targetBox: CGRect, targetRoll: CGFloat, settings: FaceSwapSettings, extent: CGRect) -> CIImage {
-        let srcSize = sourceFace.extent.size
-        guard srcSize.width > 10 && srcSize.height > 10 else { return baseImage }
-        var adjustedFace = sourceFace
-        if settings.colorMatch > 0.05 {
-            let liveLuma = computeAverageLuma(of: baseImage.cropped(to: targetBox.intersection(extent)))
-            let expFilter = CIFilter.exposureAdjust(); expFilter.inputImage = adjustedFace
-            expFilter.ev = max(-0.7, min(0.7, Float((liveLuma - sourceLuma) * CGFloat(settings.colorMatch) * 1.4)))
-            if let out = expFilter.outputImage { adjustedFace = out }
-        }
-        let radius = min(srcSize.width, srcSize.height) * 0.48
-        guard let radial = CIFilter(name: "CIRadialGradient", parameters: [
-            "inputCenter": CIVector(x: srcSize.width * 0.5, y: srcSize.height * 0.5),
-            "inputRadius0": radius * CGFloat(max(0.15, 1.0 - settings.feather)), "inputRadius1": radius,
-            "inputColor0": CIColor(red: 1, green: 1, blue: 1, alpha: CGFloat(settings.opacity)),
-            "inputColor1": CIColor(red: 1, green: 1, blue: 1, alpha: 0)
-        ])?.outputImage?.cropped(to: sourceFace.extent) else { return baseImage }
-        
-        let sx = (targetBox.width * CGFloat(settings.scaleAdjust)) / srcSize.width
-        let sy = (targetBox.height * CGFloat(settings.scaleAdjust)) / srcSize.height
-        let center = CGPoint(x: targetBox.midX, y: targetBox.midY + targetBox.height * CGFloat(settings.verticalOffset))
-        var t = CGAffineTransform(translationX: -srcSize.width * 0.5, y: -srcSize.height * 0.5)
-        t = t.concatenating(CGAffineTransform(scaleX: sx, y: sy))
-        t = t.concatenating(CGAffineTransform(rotationAngle: targetRoll - sourceRoll))
-        t = t.concatenating(CGAffineTransform(translationX: center.x, y: center.y))
-        return blend(foreground: adjustedFace.transformed(by: t), background: baseImage, mask: radial.transformed(by: t), extent: extent) ?? baseImage
-    }
-    
-    private func applyFacePrivacyMask(to baseImage: CIImage, targetBox: CGRect, isMosaic: Bool, intensity: Double, extent: CGRect) -> CIImage {
-        let expanded = targetBox.insetBy(dx: -targetBox.width * 0.12, dy: -targetBox.height * 0.14).intersection(extent)
-        let effectImage = isMosaic
-            ? CIFilter(name: "CIPixellate", parameters: [kCIInputImageKey: baseImage, kCIInputScaleKey: max(12.0, Float(expanded.width * 0.08 * CGFloat(intensity)))])?.outputImage?.cropped(to: extent)
-            : CIFilter(name: "CIGaussianBlur", parameters: [kCIInputImageKey: baseImage, kCIInputRadiusKey: max(10.0, Float(32.0 * intensity))])?.outputImage?.cropped(to: extent)
-        guard let filtered = effectImage else { return baseImage }
-        let radius = max(expanded.width, expanded.height) * 0.55
-        guard let mask = CIFilter(name: "CIRadialGradient", parameters: [
-            "inputCenter": CIVector(x: expanded.midX, y: expanded.midY), "inputRadius0": radius * 0.65, "inputRadius1": radius,
-            "inputColor0": CIColor(red: 1, green: 1, blue: 1, alpha: 1), "inputColor1": CIColor(red: 1, green: 1, blue: 1, alpha: 0)
-        ])?.outputImage?.cropped(to: extent) else { return baseImage }
-        return blend(foreground: filtered, background: baseImage, mask: mask, extent: extent) ?? baseImage
-    }
-    
-    private func detectLiveFace(in pixelBuffer: CVPixelBuffer, imageSize: CGSize) {
+    private func detectFace(in pixelBuffer: CVPixelBuffer, imageSize: CGSize) {
         let request = VNDetectFaceLandmarksRequest()
-        try? VNImageRequestHandler(cvPixelBuffer: pixelBuffer, orientation: .up, options: [:]).perform([request])
+        let handler = VNImageRequestHandler(cvPixelBuffer: pixelBuffer, orientation: .up, options: [:])
+        try? handler.perform([request])
+        
         guard let face = request.results?.first else {
-            stateLock.lock(); missedFaceFrames += 1; if missedFaceFrames > 10 { smoothFaceBox = nil }; stateLock.unlock(); return
+            lastFaceBox = nil
+            return
         }
+        
         let box = VNImageRectForNormalizedRect(face.boundingBox, Int(imageSize.width), Int(imageSize.height))
-        var roll: CGFloat = 0
-        if let lm = face.landmarks, let lPts = lm.leftEye?.normalizedPoints, !lPts.isEmpty, let rPts = lm.rightEye?.normalizedPoints, !rPts.isEmpty {
-            let lAvg = averagePoint(lPts); let rAvg = averagePoint(rPts)
-            let le = CGPoint(x: box.minX + lAvg.x * box.width, y: box.minY + lAvg.y * box.height)
-            let re = CGPoint(x: box.minX + rAvg.x * box.width, y: box.minY + rAvg.y * box.height)
-            roll = atan2(re.y - le.y, re.x - le.x)
+        lastFaceBox = box
+        
+        if let landmarks = face.landmarks {
+            if let leftEyePts = landmarks.leftEye?.normalizedPoints, !leftEyePts.isEmpty {
+                let avg = averagePoint(leftEyePts)
+                lastLeftEye = CGPoint(x: box.minX + avg.x * box.width, y: box.minY + avg.y * box.height)
+            }
+            if let rightEyePts = landmarks.rightEye?.normalizedPoints, !rightEyePts.isEmpty {
+                let avg = averagePoint(rightEyePts)
+                lastRightEye = CGPoint(x: box.minX + avg.x * box.width, y: box.minY + avg.y * box.height)
+            }
+            lastLeftCheek = CGPoint(x: box.minX + box.width * 0.12, y: box.minY + box.height * 0.30)
+            lastRightCheek = CGPoint(x: box.maxX - box.width * 0.12, y: box.minY + box.height * 0.30)
         }
-        let a: CGFloat = 0.42
-        stateLock.lock(); missedFaceFrames = 0
-        if let p = smoothFaceBox {
-            smoothFaceBox = CGRect(x: p.origin.x + (box.origin.x - p.origin.x) * a, y: p.origin.y + (box.origin.y - p.origin.y) * a, width: p.width + (box.width - p.width) * a, height: p.height + (box.height - p.height) * a)
-            smoothRollAngle += (roll - smoothRollAngle) * a
-        } else { smoothFaceBox = box; smoothRollAngle = roll }
-        stateLock.unlock()
     }
     
-    private func averagePoint(_ pts: [CGPoint]) -> CGPoint {
-        var sx: CGFloat = 0, sy: CGFloat = 0; for p in pts { sx += p.x; sy += p.y }
-        return CGPoint(x: sx / CGFloat(pts.count), y: sy / CGFloat(pts.count))
+    private func averagePoint(_ points: [CGPoint]) -> CGPoint {
+        var sx: CGFloat = 0, sy: CGFloat = 0
+        for p in points { sx += p.x; sy += p.y }
+        return CGPoint(x: sx / CGFloat(points.count), y: sy / CGFloat(points.count))
     }
-    private func computeAverageLuma(of image: CIImage) -> CGFloat {
-        guard image.extent.width > 2 && image.extent.height > 2,
-              let avg = CIFilter(name: "CIAreaAverage", parameters: [kCIInputImageKey: image, kCIInputExtentKey: CIVector(cgRect: image.extent)])?.outputImage else { return 0.5 }
-        var bmp = [UInt8](repeating: 0, count: 4)
-        ciContext.render(avg, toBitmap: &bmp, rowBytes: 4, bounds: CGRect(x: 0, y: 0, width: 1, height: 1), format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB())
-        return 0.299 * CGFloat(bmp[0]) / 255.0 + 0.587 * CGFloat(bmp[1]) / 255.0 + 0.114 * CGFloat(bmp[2]) / 255.0
-    }
-    private func fixOrientation(_ img: UIImage) -> UIImage {
-        if img.imageOrientation == .up { return img }
-        UIGraphicsBeginImageContextWithOptions(img.size, false, img.scale)
-        img.draw(in: CGRect(origin: .zero, size: img.size))
-        let n = UIGraphicsGetImageFromCurrentImageContext() ?? img
-        UIGraphicsEndImageContext(); return n
-    }
+    
     private func renderToPixelBuffer(ciImage: CIImage, width: Int, height: Int) -> CVPixelBuffer? {
         if pixelBufferPool == nil || poolWidth != width || poolHeight != height {
-            poolWidth = width; poolHeight = height
-            let attrs: [String: Any] = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA, kCVPixelBufferWidthKey as String: width, kCVPixelBufferHeightKey as String: height, kCVPixelBufferIOSurfacePropertiesKey as String: [:]]
+            poolWidth = width
+            poolHeight = height
+            let attrs: [String: Any] = [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+                kCVPixelBufferWidthKey as String: width,
+                kCVPixelBufferHeightKey as String: height,
+                kCVPixelBufferIOSurfacePropertiesKey as String: [:]
+            ]
             CVPixelBufferPoolCreate(kCFAllocatorDefault, nil, attrs as CFDictionary, &pixelBufferPool)
         }
         guard let pool = pixelBufferPool else { return nil }
-        var outBuffer: CVPixelBuffer?; CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &outBuffer)
+        var outBuffer: CVPixelBuffer?
+        CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &outBuffer)
         guard let buffer = outBuffer else { return nil }
-        ciContext.render(ciImage, to: buffer); return buffer
+        ciContext.render(ciImage, to: buffer)
+        return buffer
     }
 }

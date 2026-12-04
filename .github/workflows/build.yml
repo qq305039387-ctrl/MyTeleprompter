@@ -17,6 +17,7 @@ jobs:
           brew install xcodegen
           xcodegen generate
 
+      # ================= 1. 真机包 (.ipa) =================
       - name: 编译真机版 (iphoneos)
         run: |
           xcodebuild -project MyTeleprompter.xcodeproj \
@@ -40,6 +41,7 @@ jobs:
           name: MyTeleprompter-IPA
           path: MyTeleprompter.ipa
 
+      # ================= 2. 模拟器包 (Appetize.io) =================
       - name: 编译模拟器版 (iphonesimulator)
         run: |
           xcodebuild -project MyTeleprompter.xcodeproj \
